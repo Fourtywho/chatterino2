@@ -82,6 +82,14 @@ const NotificationHandlers NOTIFICATION_HANDLERS{
         },
     },
     {
+        // This is handled in Listener::onNotification
+        {"channel.raid", "1"},
+        [](const auto & /*metadata*/, const auto & /*jv*/,
+           auto & /*listener*/) -> boost::system::error_code {
+            return {};
+        },
+    },
+    {
         {"stream.online", "1"},
         [](const auto &metadata, const auto &jv, auto &listener) {
             auto oPayload =

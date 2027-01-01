@@ -14,6 +14,7 @@
 #include "providers/twitch/eventsub/Controller.hpp"
 #include "providers/twitch/eventsub/MessageBuilder.hpp"
 #include "providers/twitch/eventsub/MessageHandlers.hpp"
+#include "providers/twitch/eventsub/RaidNotifier.hpp"
 #include "providers/twitch/PubSubManager.hpp"
 #include "providers/twitch/TwitchAccount.hpp"
 #include "providers/twitch/TwitchBadge.hpp"
@@ -27,6 +28,8 @@
 
 #include <boost/json.hpp>
 #include <QDateTime>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <twitch-eventsub-ws/listener.hpp>
 #include <twitch-eventsub-ws/session.hpp>
 
@@ -74,9 +77,25 @@ void Connection::onSessionWelcome(
 void Connection::onNotification(const lib::messages::Metadata &metadata,
                                 const boost::json::value &jv)
 {
-    (void)metadata;
-    auto jsonString = boost::json::serialize(jv);
+    const auto jsonString = boost::json::serialize(jv);
     qCDebug(LOG) << "on notification: " << jsonString.c_str();
+
+    if (metadata.subscriptionType == "channel.raid")
+    {
+        const auto event =
+            QJsonDocument::fromJson(QByteArray::fromStdString(jsonString))
+                .object()["event"]
+                .toObject();
+        const auto from = event["from_broadcaster_user_id"].toString();
+        const auto toLogin = event["to_broadcaster_user_login"].toString();
+        const auto toName = event["to_broadcaster_user_name"].toString();
+        if (!from.isEmpty() && !toLogin.isEmpty())
+        {
+            runInGuiThread([from, toLogin, toName] {
+                RaidNotifier::instance().raided(from, toLogin, toName);
+            });
+        }
+    }
 }
 
 void Connection::onClose(std::unique_ptr<lib::Listener> self,

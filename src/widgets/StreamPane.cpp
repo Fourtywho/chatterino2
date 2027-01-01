@@ -6,6 +6,7 @@
 
 #include "common/QLogging.hpp"
 #include "providers/twitch/api/Helix.hpp"
+#include "providers/twitch/eventsub/RaidNotifier.hpp"
 #include "singletons/Settings.hpp"
 #include "singletons/Theme.hpp"
 #include "util/Helpers.hpp"
@@ -43,6 +44,11 @@ namespace {
 using namespace chatterino;
 
 constexpr qsizetype MAX_LOG_LENGTH = 2000;
+
+/// Time until a raid is followed
+constexpr std::chrono::milliseconds RAID_DELAY = std::chrono::seconds(10);
+/// How long to wait for a raid after the stream ended
+constexpr std::chrono::milliseconds RAID_EXPIRY = std::chrono::minutes(10);
 
 const QString DEFAULT_QUALITY = QStringLiteral("Best");
 
@@ -111,6 +117,8 @@ StreamPane::StreamPane(QWidget *parent)
     , ipc_(new QLocalSocket(this))
     , ipcTimer_(new QTimer(this))
     , infoTimer_(new QTimer(this))
+    , raidTimer_(new QTimer(this))
+    , raidExpiryTimer_(new QTimer(this))
 {
     this->ui_.video = new QWidget;
     // mpv needs a real window to render into. Don't turn the rest of Chatterino
@@ -157,6 +165,12 @@ StreamPane::StreamPane(QWidget *parent)
     QObject::connect(this->ui_.onTop, &QToolButton::toggled, this, updateOnTop);
     this->ui_.onTop->setChecked(getSettings()->streamPopoutOnTop);
     updateOnTop(this->ui_.onTop->isChecked());
+    this->ui_.stay = makeButton("Stay", {});
+    this->ui_.stay->hide();
+    QObject::connect(this->ui_.stay, &QToolButton::clicked, this, [this] {
+        this->cancelRaid();
+        this->sendCommand({"show-text", "Staying on this channel", 2000});
+    });
     this->ui_.reload = makeButton({}, "Reload stream");
     this->ui_.stop = makeButton({}, "Stop stream");
     this->ui_.close = makeButton("Close", "Close this stream");
@@ -185,6 +199,7 @@ StreamPane::StreamPane(QWidget *parent)
     controls->setSpacing(4);
     controls->addWidget(this->ui_.list);
     controls->addWidget(this->ui_.title, 1);
+    controls->addWidget(this->ui_.stay);
     controls->addWidget(this->ui_.quality);
     controls->addWidget(this->ui_.reload);
     controls->addWidget(this->ui_.stop);
@@ -259,6 +274,19 @@ StreamPane::StreamPane(QWidget *parent)
                              this->setMuted(false);
                          }
                      });
+
+    this->raidTimer_->setSingleShot(true);
+    this->raidTimer_->setInterval(RAID_DELAY);
+    QObject::connect(this->raidTimer_, &QTimer::timeout, this,
+                     &StreamPane::followRaid);
+    this->raidExpiryTimer_->setSingleShot(true);
+    this->raidExpiryTimer_->setInterval(RAID_EXPIRY);
+    QObject::connect(this->raidExpiryTimer_, &QTimer::timeout, this, [this] {
+        this->raidSubscription_.reset();
+    });
+    QObject::connect(&eventsub::RaidNotifier::instance(),
+                     &eventsub::RaidNotifier::raided, this,
+                     &StreamPane::onRaid);
 
     this->infoTimer_->setInterval(std::chrono::minutes(1));
     QObject::connect(this->infoTimer_, &QTimer::timeout, this, [this] {
@@ -454,11 +482,66 @@ void StreamPane::loadStreamInfo()
             self->streamTitle_ = streams.front().title;
             self->streamStartedAt_ = streams.front().startedAt;
             self->updateTitle();
+
+            const auto userID = streams.front().userId;
+            if (self->raidSubscription_ == nullptr ||
+                self->raidSourceID_ != userID)
+            {
+                self->raidSourceID_ = userID;
+                self->raidSubscription_ = eventsub::subscribeToRaids(userID);
+            }
         },
         [] {
             // Keep the previous title. We'll try again in a minute.
         },
         [] {});
+}
+
+void StreamPane::onRaid(const QString &fromUserID, const QString &toLogin,
+                        const QString &toName)
+{
+    if (this->raidSubscription_ == nullptr ||
+        fromUserID != this->raidSourceID_ || toLogin == this->raidTarget_ ||
+        !getSettings()->followRaids)
+    {
+        return;
+    }
+
+    this->raidTarget_ = toLogin;
+    if (!this->isPlaying())
+    {
+        this->followRaid();
+        return;
+    }
+
+    // The video is behind the live broadcast, so let the user see the end
+    const auto seconds =
+        std::chrono::duration_cast<std::chrono::seconds>(RAID_DELAY).count();
+    this->sendCommand({"show-text",
+                       QStringLiteral("Raiding %1 in %2 seconds")
+                           .arg(toName.isEmpty() ? toLogin : toName)
+                           .arg(seconds),
+                       int(RAID_DELAY.count())});
+    this->ui_.stay->setToolTip("Don't follow the raid to " + toLogin);
+    this->ui_.stay->show();
+    this->raidTimer_->start();
+}
+
+void StreamPane::followRaid()
+{
+    const auto target = this->raidTarget_;
+    this->cancelRaid();
+    if (!target.isEmpty())
+    {
+        this->raidFollowed(target);
+    }
+}
+
+void StreamPane::cancelRaid()
+{
+    this->raidTimer_->stop();
+    this->raidTarget_.clear();
+    this->ui_.stay->hide();
 }
 
 void StreamPane::updateIcons()
@@ -540,6 +623,8 @@ void StreamPane::play(const QString &channelLogin)
     }
 
     this->stopProcesses();
+    this->cancelRaid();
+    this->raidExpiryTimer_->stop();
     const bool isFirst = this->channel_.isEmpty();
     const bool isOtherChannel = this->channel_ != channelLogin;
     this->channel_ = channelLogin;
@@ -549,6 +634,8 @@ void StreamPane::play(const QString &channelLogin)
     {
         this->streamTitle_.clear();
         this->streamStartedAt_.clear();
+        this->raidSubscription_.reset();
+        this->raidSourceID_.clear();
     }
     this->updateTitle();
     this->loadStreamInfo();
@@ -635,6 +722,12 @@ void StreamPane::play(const QString &channelLogin)
     QObject::connect(this->mpv_, &QProcess::finished, this, [this] {
         const auto log = this->log_.trimmed();
         this->stopProcesses();
+        if (!this->raidTarget_.isEmpty())
+        {
+            // No need to wait for the rest of the countdown
+            this->followRaid();
+            return;
+        }
         if (log.contains("no_cdm_specified") ||
             log.contains("DRM", Qt::CaseInsensitive))
         {
@@ -642,6 +735,16 @@ void StreamPane::play(const QString &channelLogin)
                 "This stream is copy-protected (DRM), so it only plays in a "
                 "browser.",
                 true);
+            return;
+        }
+        if (getSettings()->followRaids && this->raidSubscription_ != nullptr &&
+            !log.contains("error:"))
+        {
+            // Sometimes, the stream ends before the raid
+            this->raidExpiryTimer_->start();
+            this->showMessage("The stream ended.\n\nIf " + this->channel_ +
+                                  " raids someone, this will follow the raid.",
+                              true);
             return;
         }
         this->showMessage("The stream ended or couldn't be played." +
@@ -659,6 +762,9 @@ void StreamPane::play(const QString &channelLogin)
 void StreamPane::stop()
 {
     this->stopProcesses();
+    this->cancelRaid();
+    this->raidExpiryTimer_->stop();
+    this->raidSubscription_.reset();
     this->showMessage("Stopped");
 }
 

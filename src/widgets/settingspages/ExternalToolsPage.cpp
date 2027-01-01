@@ -168,6 +168,10 @@ void ExternalToolsPage::initLayout(GeneralPageView &layout)
             "Dock followed channels and stream player (requires restart)",
             s.watchLayout)
             ->addTo(layout);
+        SettingWidget::checkbox("Follow raids", s.followRaids)
+            ->setTooltip("When the channel you're watching raids another "
+                         "channel, switch to that channel.")
+            ->addTo(layout);
 
         auto *form = new QFormLayout;
         layout.addLayout(form);

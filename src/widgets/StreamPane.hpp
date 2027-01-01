@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include "providers/twitch/eventsub/SubscriptionHandle.hpp"
 #include "widgets/BaseWidget.hpp"
 
 #include <QPointer>
@@ -63,6 +64,8 @@ public:
     };
     void setButtons(Buttons buttons);
 
+    /// The channel raided another one that should be opened in this pane
+    Q_SIGNAL void raidFollowed(const QString &channelLogin);
     Q_SIGNAL void channelChanged(const QString &channelLogin);
     /// Move this pane to its own window or back
     Q_SIGNAL void popRequested();
@@ -85,6 +88,11 @@ private:
     void updateIcons();
     void updateMuted();
     void updateTitle();
+    void onRaid(const QString &fromUserID, const QString &toLogin,
+                const QString &toName);
+    void followRaid();
+    /// Stay on the current channel
+    void cancelRaid();
     /// Requests the stream's title and start time
     void loadStreamInfo();
     /// Reads the available and opened quality from Streamlink's log
@@ -116,6 +124,15 @@ private:
     /// Updates the title and uptime
     QTimer *infoTimer_;
 
+    /// ID of the channel whose raids we're subscribed to
+    QString raidSourceID_;
+    eventsub::SubscriptionHandle raidSubscription_;
+    /// Channel that's opened once raidTimer_ finishes
+    QString raidTarget_;
+    QTimer *raidTimer_;
+    /// Stops waiting for a raid after a stream ended
+    QTimer *raidExpiryTimer_;
+
     QString streamTitle_;
     QString streamStartedAt_;
 
@@ -134,6 +151,7 @@ private:
         QToolButton *chat;
         QToolButton *pop;
         QToolButton *onTop;
+        QToolButton *stay;
         QToolButton *reload;
         QToolButton *stop;
         QToolButton *mute;

@@ -293,6 +293,16 @@ void WatchView::addRow()
                      &WatchView::toggleSidebarRequested);
     QObject::connect(player, &StreamPane::toggleTabsRequested, this,
                      &WatchView::toggleTabsRequested);
+    QObject::connect(
+        player, &StreamPane::raidFollowed, this,
+        [this, player](const QString &channelLogin) {
+            const auto it =
+                std::ranges::find(this->rows_, player, &Row::player);
+            if (it != this->rows_.end())
+            {
+                this->showIn(size_t(it - this->rows_.begin()), channelLogin);
+            }
+        });
     QObject::connect(player, &StreamPane::newWindowRequested, this, [this] {
         StreamWindow::open(this->mainWindow_, {});
     });
