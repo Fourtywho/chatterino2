@@ -16,10 +16,13 @@
 #include "widgets/splits/Split.hpp"
 #include "widgets/Window.hpp"
 
+#include <QDir>
 #include <QErrorMessage>
 #include <QFileInfo>
 #include <QProcess>
 #include <QRegularExpression>
+#include <QSettings>
+#include <QStandardPaths>
 #include <QStringBuilder>
 
 #include <functional>
@@ -178,6 +181,73 @@ QString getStreamlinkPath()
     }
 
     return STREAMLINK_BINARY_NAME.toString();
+}
+
+QString findMpv()
+{
+    // "Copy as path" in the Windows explorer adds quotes
+    auto custom = getSettings()->mpvPath.getValue().trimmed();
+    custom.remove('"');
+    if (!custom.isEmpty())
+    {
+        const QFileInfo info(custom);
+        const auto path = QStandardPaths::findExecutable(
+            info.isDir() ? QDir(custom).filePath("mpv") : custom);
+        if (!path.isEmpty())
+        {
+            return path;
+        }
+    }
+
+    const auto inPath = QStandardPaths::findExecutable("mpv");
+    if (!inPath.isEmpty())
+    {
+        return inPath;
+    }
+
+#ifdef Q_OS_WIN
+    for (const auto *root : {"HKEY_CURRENT_USER", "HKEY_LOCAL_MACHINE"})
+    {
+        const QSettings registry(
+            QString(root) + R"(\Software\Microsoft\Windows\CurrentVersion)"
+                            R"(\App Paths\mpv.exe)",
+            QSettings::NativeFormat);
+        auto path = registry.value(".").toString();
+        path.remove('"');
+        if (QFileInfo(path).isFile())
+        {
+            return path;
+        }
+    }
+
+    const auto localAppData = qEnvironmentVariable("LOCALAPPDATA");
+    for (const auto &directory : {
+             qEnvironmentVariable("ProgramFiles"),
+             qEnvironmentVariable("ProgramW6432"),
+             qEnvironmentVariable("ProgramFiles(x86)"),
+             localAppData + "/Programs",
+             localAppData + "/Microsoft/WinGet/Packages",
+         })
+    {
+        if (directory.isEmpty())
+        {
+            continue;
+        }
+        const auto candidates = QDir(directory).entryInfoList(
+            {"*mpv*"}, QDir::Dirs | QDir::NoDotAndDotDot);
+        for (const auto &candidate : candidates)
+        {
+            const QFileInfo exe(
+                QDir(candidate.absoluteFilePath()).filePath("mpv.exe"));
+            if (exe.isFile())
+            {
+                return exe.absoluteFilePath();
+            }
+        }
+    }
+#endif
+
+    return {};
 }
 
 QStringList getStreamlinkArguments(const QString &channelLogin,

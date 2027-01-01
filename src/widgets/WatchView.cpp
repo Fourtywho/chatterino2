@@ -9,9 +9,13 @@
 #include "singletons/Settings.hpp"
 #include "widgets/splits/Split.hpp"
 #include "widgets/StreamPane.hpp"
+#include "widgets/StreamPopout.hpp"
 #include "widgets/StreamWindow.hpp"
+#include "widgets/Window.hpp"
 
+#include <QLabel>
 #include <QSplitter>
+#include <QToolButton>
 #include <QVBoxLayout>
 
 #include <algorithm>
@@ -31,6 +35,20 @@ WatchView::WatchView(Window *mainWindow, bool hasTabs, QWidget *parent)
 
     this->addRow();
     this->updateRows();
+
+    this->signalHolder_.managedConnect(mainWindow->closed, [this] {
+        // Chatterino is about to exit, so don't rely on the destructor
+        this->stopAll();
+    });
+}
+
+WatchView::~WatchView()
+{
+    for (const auto &row : this->rows_)
+    {
+        // This isn't a child of this widget
+        delete row.popout;
+    }
 }
 
 void WatchView::watch(const QString &channelLogin)
@@ -51,7 +69,6 @@ void WatchView::watchSecond(const QString &channelLogin)
     {
         if (row.player->isPlaying() && row.player->channel() == channelLogin)
         {
-            row.player->listen();
             return;
         }
     }
@@ -73,8 +90,7 @@ void WatchView::showIn(size_t index, const QString &channelLogin)
     {
         if (row.player->isPlaying() && row.player->channel() == channelLogin)
         {
-            // Already watching this. This also handles double clicks.
-            row.player->listen();
+            // This also handles double clicks
             return;
         }
     }
@@ -88,9 +104,13 @@ void WatchView::showIn(size_t index, const QString &channelLogin)
 
 void WatchView::stopAll()
 {
-    for (const auto &row : this->rows_)
+    for (auto &row : this->rows_)
     {
         row.player->stop();
+        if (row.popout != nullptr)
+        {
+            row.popout->close();
+        }
     }
 }
 
@@ -119,9 +139,70 @@ void WatchView::updateChat(const Row &row)
     if (show)
     {
         const int chatWidth = getSettings()->watchLayoutChatWidth;
-        row.splitter->setSizes(
-            {std::max(row.splitter->width() - chatWidth, 1), chatWidth});
+        if (row.popout == nullptr)
+        {
+            row.splitter->setSizes(
+                {std::max(row.splitter->width() - chatWidth, 1), 0, chatWidth});
+        }
+        else
+        {
+            // Chat gets all the space the video doesn't need. The player isn't
+            // in this splitter right now.
+            row.splitter->setSizes({1, std::max(row.splitter->width() - 1, 1)});
+        }
     }
+}
+
+void WatchView::popOut(Row &row)
+{
+    if (row.popout != nullptr)
+    {
+        return;
+    }
+
+    auto *player = row.player;
+    row.popout = new StreamPopout(player);
+    QObject::connect(row.popout, &StreamPopout::closed, this, [this, player] {
+        const auto it = std::ranges::find(this->rows_, player, &Row::player);
+        if (it != this->rows_.end())
+        {
+            this->popIn(*it);
+        }
+    });
+    this->updateRows();
+    row.popout->show();
+    player->show();
+    player->windowChanged();
+
+    row.placeholder->show();
+    row.splitter->setStretchFactor(0, 0);
+    row.splitter->setStretchFactor(1, 1);
+    row.chat->hide();
+    updateChat(row);
+}
+
+void WatchView::popIn(Row &row)
+{
+    if (row.popout == nullptr)
+    {
+        return;
+    }
+
+    row.splitter->insertWidget(0, row.player);
+    row.splitter->setStretchFactor(0, 1);
+    row.splitter->setStretchFactor(1, 0);
+    row.splitter->setStretchFactor(2, 0);
+    row.placeholder->hide();
+    row.player->show();
+    row.player->windowChanged();
+
+    row.popout->hide();
+    row.popout->deleteLater();
+    row.popout = nullptr;
+
+    this->updateRows();
+    row.chat->hide();
+    updateChat(row);
 }
 
 void WatchView::addRow()
@@ -132,21 +213,69 @@ void WatchView::addRow()
     auto *chat = new Split(splitter);
     // By default, a split can't be smaller than its size hint
     chat->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
+    auto *placeholder = new QWidget(splitter);
     splitter->addWidget(player);
+    splitter->addWidget(placeholder);
     splitter->addWidget(chat);
     splitter->setStretchFactor(0, 1);
     splitter->setStretchFactor(1, 0);
+    splitter->setStretchFactor(2, 0);
+    placeholder->hide();
     chat->hide();
+
+    const auto addButton = [](QBoxLayout *layout, const QString &text) {
+        auto *button = new QToolButton;
+        button->setText(text);
+        button->setFocusPolicy(Qt::NoFocus);
+        layout->addWidget(button, 0, Qt::AlignHCenter);
+        return button;
+    };
+    auto *placeholderLayout = new QVBoxLayout(placeholder);
+    placeholderLayout->addStretch(1);
+    placeholderLayout->addWidget(new QLabel("Video is in its own window"), 0,
+                                 Qt::AlignHCenter);
+    QObject::connect(addButton(placeholderLayout, "Pop in"),
+                     &QToolButton::clicked, player, &StreamPane::popRequested);
+    placeholderLayout->addStretch(1);
+    QObject::connect(addButton(placeholderLayout, "List"),
+                     &QToolButton::clicked, player,
+                     &StreamPane::toggleSidebarRequested);
+    if (this->hasTabs_)
+    {
+        QObject::connect(addButton(placeholderLayout, "Tabs"),
+                         &QToolButton::clicked, player,
+                         &StreamPane::toggleTabsRequested);
+    }
 
     this->splitter_->addWidget(splitter);
     this->rows_.push_back({
         .splitter = splitter,
         .player = player,
         .chat = chat,
+        .placeholder = placeholder,
     });
 
-    QObject::connect(splitter, &QSplitter::splitterMoved, this, [splitter] {
-        getSettings()->watchLayoutChatWidth = splitter->sizes().at(1);
+    QObject::connect(
+        splitter, &QSplitter::splitterMoved, this, [splitter, placeholder] {
+            if (placeholder->isHidden())
+            {
+                getSettings()->watchLayoutChatWidth = splitter->sizes().at(2);
+            }
+        });
+    QObject::connect(player, &StreamPane::popRequested, this, [this, player] {
+        const auto it = std::ranges::find(this->rows_, player, &Row::player);
+        if (it == this->rows_.end())
+        {
+            return;
+        }
+        if (it->popout == nullptr)
+        {
+            this->popOut(*it);
+        }
+        else
+        {
+            this->popIn(*it);
+        }
     });
     const auto toggleChat = [this, player] {
         for (auto &row : this->rows_)
@@ -193,6 +322,7 @@ void WatchView::removeRow(StreamPane *player)
         return;
     }
 
+    this->popIn(*it);
     const bool wasMuted = it->player->isMuted();
     it->player->stop();
     it->splitter->hide();
@@ -201,7 +331,7 @@ void WatchView::removeRow(StreamPane *player)
     this->notifyChannels();
     if (!wasMuted)
     {
-        this->rows_.front().player->listen();
+        this->rows_.front().player->setMuted(false);
     }
     this->updateRows();
 }
@@ -210,10 +340,12 @@ void WatchView::updateRows()
 {
     for (size_t i = 0; i < this->rows_.size(); ++i)
     {
+        const bool popped = this->rows_[i].popout != nullptr;
         this->rows_[i].player->setButtons({
-            .window = i == 0,
-            .tabs = i == 0 && this->hasTabs_,
+            .window = i == 0 && !popped,
+            .tabs = i == 0 && !popped && this->hasTabs_,
             .close = this->rows_.size() > 1,
+            .popped = popped,
         });
     }
 }

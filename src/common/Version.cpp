@@ -18,13 +18,8 @@ Version::Version()
     , dateOfBuild_(QStringLiteral(CHATTERINO_CMAKE_GEN_DATE))
     , isNightly_(CHATTERINO_NIGHTLY_BUILD == 1)
 {
-    this->fullVersion_ = "Chatterino ";
-    if (this->isNightly())
-    {
-        this->fullVersion_ += "Nightly ";
-    }
-
-    this->fullVersion_ += this->version_;
+    this->fullVersion_ = u"Chatterino Watch " % WATCH_VERSION %
+                         u" (based on Chatterino " % this->version_ % u')';
 
 #ifndef NDEBUG
     this->fullVersion_ += " DEBUG";
@@ -140,7 +135,7 @@ void Version::generateBuildString()
     // Add commit information
     s +=
         QString(
-            R"( (commit <a href="https://github.com/Chatterino/chatterino2/commit/%1">%1</a>)")
+            R"( (commit <a href="https://github.com/Fourtywho/chatterino2/commit/%1">%1</a>)")
             .arg(this->commitHash());
     if (this->isModified())
     {

@@ -716,6 +716,8 @@ set(SOURCE_FILES
         widgets/Scrollbar.hpp
         widgets/StreamPane.cpp
         widgets/StreamPane.hpp
+        widgets/StreamPopout.cpp
+        widgets/StreamPopout.hpp
         widgets/StreamSidebar.cpp
         widgets/StreamSidebar.hpp
         widgets/StreamWindow.cpp

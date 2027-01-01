@@ -12,11 +12,37 @@
 #include <QCoreApplication>
 #include <QCryptographicHash>
 #include <QDir>
+#include <QDirIterator>
+#include <QFileInfo>
 #include <QStandardPaths>
 
 #include <cassert>
 
 using namespace std::literals;
+
+namespace {
+
+/// Copies the settings of a regular installation
+void importData(const QString &from, const QString &to)
+{
+    const QDir source(from);
+    const QDir target(to);
+    for (const auto *name : {"Settings", "Plugins", "Themes", "Dictionaries"})
+    {
+        QDirIterator it(source.filePath(name), QDir::Files | QDir::Hidden,
+                        QDirIterator::Subdirectories);
+        while (it.hasNext())
+        {
+            const auto file = it.next();
+            const auto destination =
+                target.filePath(source.relativeFilePath(file));
+            QDir().mkpath(QFileInfo(destination).path());
+            QFile::copy(file, destination);
+        }
+    }
+}
+
+}  // namespace
 
 namespace chatterino {
 
@@ -111,7 +137,16 @@ void Paths::initRootDirectory(const Args &args, const Modes &modes)
 
         path += "2";
 #endif
-        return path;
+
+        // Use a different directory than regular installations. Otherwise, the
+        // one that's closed last overwrites the settings of the other.
+        const auto watchPath =
+            QFileInfo(path).dir().filePath("ChatterinoWatch");
+        if (!QFileInfo::exists(watchPath) && QFileInfo::exists(path))
+        {
+            importData(path, watchPath);
+        }
+        return watchPath;
     }();
 }
 

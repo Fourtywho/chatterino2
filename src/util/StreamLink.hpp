@@ -37,6 +37,10 @@ void openStreamlinkForChannelOrUrl(const QString &channelOrUrl);
 /// Path of the Streamlink executable, respecting the custom path setting
 QString getStreamlinkPath();
 
+/// Finds mpv using the path from the settings, PATH, or common install locations.
+/// Returns an empty string if it isn't found.
+QString findMpv();
+
 /// Streamlink arguments that open the channel with the preferred quality and the
 /// user's additional options. "Choose" is treated as "Source".
 ///

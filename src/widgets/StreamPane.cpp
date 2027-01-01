@@ -59,16 +59,6 @@ QSlider::handle:horizontal {
 }
 )");
 
-QString findMpv()
-{
-    const auto custom = getSettings()->mpvPath.getValue().trimmed();
-    if (!custom.isEmpty())
-    {
-        return QStandardPaths::findExecutable(custom);
-    }
-    return QStandardPaths::findExecutable("mpv");
-}
-
 QString makeIpcName()
 {
     const auto id = QUuid::createUuid().toString(QUuid::Id128);
@@ -149,7 +139,17 @@ StreamPane::StreamPane(QWidget *parent)
     this->ui_.tabs = makeButton("Tabs", "Show or hide your regular chat tabs");
     this->ui_.newWindow =
         makeButton("New window", "Open another window to watch streams");
-    auto *chat = makeButton("Chat", "Show or hide this stream's chat");
+    this->ui_.chat = makeButton("Chat", "Show or hide this stream's chat");
+    this->ui_.pop = makeButton({}, {});
+    this->ui_.onTop = makeButton("On top", "Keep this window above others");
+    this->ui_.onTop->setCheckable(true);
+    // The pressed state is hard to see with some styles
+    const auto updateOnTop = [button = this->ui_.onTop](bool onTop) {
+        button->setText(onTop ? "On top: yes" : "On top: no");
+    };
+    QObject::connect(this->ui_.onTop, &QToolButton::toggled, this, updateOnTop);
+    this->ui_.onTop->setChecked(getSettings()->streamPopoutOnTop);
+    updateOnTop(this->ui_.onTop->isChecked());
     this->ui_.reload = makeButton("Reload", "Restart this stream");
     this->ui_.stop = makeButton("Stop", "Stop this stream");
     this->ui_.close = makeButton("Close", "Remove this stream");
@@ -186,7 +186,9 @@ StreamPane::StreamPane(QWidget *parent)
     controls->addWidget(this->ui_.stop);
     controls->addWidget(this->ui_.mute);
     controls->addWidget(this->ui_.volume);
-    controls->addWidget(chat);
+    controls->addWidget(this->ui_.chat);
+    controls->addWidget(this->ui_.onTop);
+    controls->addWidget(this->ui_.pop);
     controls->addWidget(this->ui_.tabs);
     controls->addWidget(this->ui_.newWindow);
     controls->addWidget(this->ui_.close);
@@ -206,15 +208,20 @@ StreamPane::StreamPane(QWidget *parent)
     layout->setSpacing(0);
     layout->addLayout(this->ui_.stack, 1);
     layout->addLayout(controls);
-    this->setMinimumWidth(540);
+    this->setMinimumWidth(600);
     this->setMinimumHeight(160);
 
     QObject::connect(this->ui_.list, &QToolButton::clicked, this,
                      &StreamPane::toggleSidebarRequested);
     QObject::connect(this->ui_.tabs, &QToolButton::clicked, this,
                      &StreamPane::toggleTabsRequested);
-    QObject::connect(chat, &QToolButton::clicked, this,
+    QObject::connect(this->ui_.chat, &QToolButton::clicked, this,
                      &StreamPane::toggleChatRequested);
+    // The button might be moved to another window while handling this
+    QObject::connect(this->ui_.pop, &QToolButton::clicked, this,
+                     &StreamPane::popRequested, Qt::QueuedConnection);
+    QObject::connect(this->ui_.onTop, &QToolButton::toggled, this,
+                     &StreamPane::onTopToggled);
     QObject::connect(this->ui_.newWindow, &QToolButton::clicked, this,
                      &StreamPane::newWindowRequested);
     QObject::connect(this->ui_.close, &QToolButton::clicked, this,
@@ -233,15 +240,11 @@ StreamPane::StreamPane(QWidget *parent)
     });
     QObject::connect(this->ui_.stop, &QToolButton::clicked, this,
                      &StreamPane::stop);
+    this->ui_.mute->setContextMenuPolicy(Qt::CustomContextMenu);
+    QObject::connect(this->ui_.mute, &QWidget::customContextMenuRequested, this,
+                     &StreamPane::listenOnly);
     QObject::connect(this->ui_.mute, &QToolButton::clicked, this, [this] {
-        if (this->muted_)
-        {
-            this->listen();
-        }
-        else
-        {
-            this->setMuted(true);
-        }
+        this->setMuted(!this->muted_);
     });
     QObject::connect(this->ui_.volume, &QSlider::valueChanged, this,
                      [this](int volume) {
@@ -249,7 +252,7 @@ StreamPane::StreamPane(QWidget *parent)
                          this->sendCommand({"set_property", "volume", volume});
                          if (this->muted_ && !this->scrollingVolume_)
                          {
-                             this->listen();
+                             this->setMuted(false);
                          }
                      });
 
@@ -276,7 +279,8 @@ StreamPane::StreamPane(QWidget *parent)
     this->ui_.quality->installEventFilter(this);
     this->ui_.volume->installEventFilter(this);
 
-    this->setButtons({.window = true, .tabs = false, .close = false});
+    this->setButtons(
+        {.window = true, .tabs = false, .close = false, .popped = false});
     this->updateMuted();
     allPanes().push_back(this);
 }
@@ -319,7 +323,7 @@ void StreamPane::setMuted(bool muted)
     this->updateMuted();
 }
 
-void StreamPane::listen()
+void StreamPane::listenOnly()
 {
     for (auto *pane : allPanes())
     {
@@ -327,8 +331,23 @@ void StreamPane::listen()
     }
 }
 
+void StreamPane::windowChanged()
+{
+    // mpv can't be moved to a different window while it's running
+    if (this->isPlaying() && this->ui_.video->winId() != this->playerWindow_)
+    {
+        this->play(this->channel_);
+    }
+}
+
 void StreamPane::setButtons(Buttons buttons)
 {
+    this->ui_.chat->setVisible(!buttons.popped);
+    this->ui_.onTop->setVisible(buttons.popped);
+    this->ui_.pop->setText(buttons.popped ? "Pop in" : "Pop out");
+    this->ui_.pop->setToolTip(buttons.popped
+                                  ? "Move the video back to its chat"
+                                  : "Move the video to its own window");
     this->ui_.list->setVisible(buttons.window);
     this->ui_.newWindow->setVisible(buttons.window);
     this->ui_.tabs->setVisible(buttons.tabs);
@@ -403,7 +422,8 @@ void StreamPane::updateMuted()
     if (this->muted_)
     {
         this->ui_.mute->setIcon(QIcon(":/buttons/volume-muted.svg"));
-        this->ui_.mute->setToolTip("Muted. Click to unmute");
+        this->ui_.mute->setToolTip(
+            "Muted. Click to unmute, right-click to mute all others");
         this->ui_.volume->setStyleSheet(MUTED_SLIDER_STYLE);
     }
     else
@@ -411,7 +431,7 @@ void StreamPane::updateMuted()
         this->ui_.mute->setIcon(QIcon(this->theme->isLightTheme()
                                           ? ":/buttons/volume-lightMode.svg"
                                           : ":/buttons/volume-darkMode.svg"));
-        this->ui_.mute->setToolTip("Mute");
+        this->ui_.mute->setToolTip("Mute. Right-click to mute all others");
         this->ui_.volume->setStyleSheet({});
     }
 }
@@ -458,14 +478,16 @@ void StreamPane::play(const QString &channelLogin)
     }
 
     this->stopProcesses();
+    const bool isFirst = this->channel_.isEmpty();
     this->channel_ = channelLogin;
+    this->channelChanged(channelLogin);
     this->log_.clear();
     this->ui_.title->setText(channelLogin);
     this->ui_.reload->setEnabled(true);
 
-    // Only one stream has audio unless the user wants something else
+    // Start muted if the user is already listening to something else
     const bool otherHasAudio =
-        std::ranges::any_of(allPanes(), [this](const auto *pane) {
+        isFirst && std::ranges::any_of(allPanes(), [this](const auto *pane) {
             return pane != this && pane->isPlaying() && !pane->isMuted();
         });
     if (otherHasAudio)
@@ -485,6 +507,7 @@ void StreamPane::play(const QString &channelLogin)
     this->ui_.stop->setEnabled(true);
     this->ui_.stack->setCurrentWidget(this->ui_.video);
     this->ipcName_ = makeIpcName();
+    this->playerWindow_ = this->ui_.video->winId();
 
     this->streamlink_ = new QProcess(this);
     this->mpv_ = new QProcess(this);
@@ -496,7 +519,7 @@ void StreamPane::play(const QString &channelLogin)
         << "--stdout" << "--loglevel" << "info");
     this->mpv_->setProgram(mpvPath);
     this->mpv_->setArguments({
-        "--wid=" + QString::number(this->ui_.video->winId()),
+        "--wid=" + QString::number(this->playerWindow_),
         "--input-ipc-server=" + this->ipcName_,
         "--volume=" + QString::number(this->ui_.volume->value()),
         "--mute=" + QString(this->muted_ ? "yes" : "no"),

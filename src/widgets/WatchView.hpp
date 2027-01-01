@@ -14,6 +14,7 @@ namespace chatterino {
 
 class Split;
 class StreamPane;
+class StreamPopout;
 class Window;
 
 /// One or two streams stacked on top of each other, each with its chat on the
@@ -27,11 +28,18 @@ public:
     /// @param hasTabs Show a button to toggle the window's tabs
     WatchView(Window *mainWindow, bool hasTabs, QWidget *parent);
 
+    ~WatchView() override;
+    WatchView(const WatchView &) = delete;
+    WatchView(WatchView &&) = delete;
+    WatchView &operator=(const WatchView &) = delete;
+    WatchView &operator=(WatchView &&) = delete;
+
     /// Show this channel in the first row
     void watch(const QString &channelLogin);
     /// Show this channel in the second row, adding it if necessary
     void watchSecond(const QString &channelLogin);
 
+    /// Stops all streams and closes their own windows
     void stopAll();
 
     Q_SIGNAL void channelsChanged(const QStringList &channels);
@@ -43,12 +51,17 @@ private:
         QSplitter *splitter;
         StreamPane *player;
         Split *chat;
+        /// Shown instead of the player while it's in its own window
+        QWidget *placeholder;
+        StreamPopout *popout = nullptr;
         /// Chat is hidden until a channel is opened
         bool chatHidden = false;
     };
 
     void addRow();
     void removeRow(StreamPane *player);
+    void popOut(Row &row);
+    void popIn(Row &row);
     void showIn(size_t index, const QString &channelLogin);
     void notifyChannels();
     void updateRows();

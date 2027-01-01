@@ -55,6 +55,7 @@
 #include <QPalette>
 #include <QSplitter>
 #include <QStandardItemModel>
+#include <QStringBuilder>
 #include <QVBoxLayout>
 
 #include <algorithm>
@@ -900,7 +901,7 @@ void Window::onAccountSelected()
     auto user = getApp()->getAccounts()->twitch.getCurrent();
 
     // update title (also append username on Linux and MacOS)
-    QString windowTitle = Version::instance().fullVersion();
+    QString windowTitle = u"Chatterino Watch " % WATCH_VERSION;
 
 #if defined(Q_OS_LINUX) || defined(Q_OS_MACOS)
     if (user->isAnon())

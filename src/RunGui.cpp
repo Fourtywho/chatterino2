@@ -291,6 +291,14 @@ void runGui(QApplication &a, const Modes &modes, const Paths &paths,
 
     Application app(settings, paths, args, modes, updates);
     app.initialize(settings, paths);
+
+    // Don't lose changes if the app or computer doesn't shut down properly
+    QTimer saveTimer;
+    QObject::connect(&saveTimer, &QTimer::timeout, [] {
+        getSettings()->requestSave();
+    });
+    saveTimer.start(std::chrono::seconds(30));
+
     app.run();
 
     chatterino::NetworkManager::deinit();

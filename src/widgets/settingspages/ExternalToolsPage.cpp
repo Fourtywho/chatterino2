@@ -171,8 +171,10 @@ void ExternalToolsPage::initLayout(GeneralPageView &layout)
 
         auto *form = new QFormLayout;
         layout.addLayout(form);
-        SettingWidget::lineEdit("mpv executable", s.mpvPath,
-                                "Full path to mpv. Leave empty to search PATH")
+        const auto mpv = findMpv();
+        const auto mpvPlaceholder =
+            mpv.isEmpty() ? QString("Full path to mpv") : "Found: " + mpv;
+        SettingWidget::lineEdit("mpv executable", s.mpvPath, mpvPlaceholder)
             ->addTo(layout, form);
     }
 

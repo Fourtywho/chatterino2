@@ -432,6 +432,19 @@ void SettingsDialog::showEvent(QShowEvent *e)
     BaseWindow::showEvent(e);
 }
 
+void SettingsDialog::hideEvent(QHideEvent *event)
+{
+    BaseWindow::hideEvent(event);
+
+    // Changes are applied immediately, so save them no matter how the dialog is
+    // closed. Clicking "Cancel" already reverted them.
+    if (!getApp()->getArgs().dontSaveSettings)
+    {
+        getApp()->getCommands()->save();
+    }
+    getSettings()->requestSave();
+}
+
 ///// Widget creation helpers
 void SettingsDialog::onOkClicked()
 {

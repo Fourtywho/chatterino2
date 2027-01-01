@@ -689,6 +689,7 @@ public:
     BoolSetting watchLayoutShowTabs = {"/misc/watchLayout/showTabs", false};
     /// Comma separated logins
     QStringSetting watchlist = {"/misc/watchLayout/watchlist", ""};
+    BoolSetting streamPopoutOnTop = {"/misc/watchLayout/popoutOnTop", true};
     IntSetting streamPaneVolume = {"/misc/watchLayout/volume", 70};
     QStringSetting mpvPath = {"/external/mpv/path", ""};
 

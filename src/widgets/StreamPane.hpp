@@ -46,16 +46,25 @@ public:
     bool isMuted() const;
     void setMuted(bool muted);
     /// Unmutes this stream and mutes the streams in all other panes
-    void listen();
+    void listenOnly();
+
+    /// Must be called after moving this pane to a different window
+    void windowChanged();
 
     struct Buttons {
         /// Buttons for the whole window
         bool window;
         bool tabs;
         bool close;
+        /// This pane is in its own window
+        bool popped;
     };
     void setButtons(Buttons buttons);
 
+    Q_SIGNAL void channelChanged(const QString &channelLogin);
+    /// Move this pane to its own window or back
+    Q_SIGNAL void popRequested();
+    Q_SIGNAL void onTopToggled(bool onTop);
     Q_SIGNAL void closeRequested();
     Q_SIGNAL void newWindowRequested();
     Q_SIGNAL void toggleSidebarRequested();
@@ -92,6 +101,8 @@ private:
     /// End of Streamlink's log for the current stream
     QString log_;
 
+    /// The window mpv renders into
+    WId playerWindow_ = 0;
     QPointer<QProcess> streamlink_;
     QPointer<QProcess> mpv_;
     QLocalSocket *ipc_;
@@ -109,6 +120,9 @@ private:
         QToolButton *newWindow;
         QToolButton *tabs;
         QToolButton *close;
+        QToolButton *chat;
+        QToolButton *pop;
+        QToolButton *onTop;
         QToolButton *reload;
         QToolButton *stop;
         QToolButton *mute;

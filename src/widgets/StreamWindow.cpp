@@ -53,9 +53,7 @@ StreamWindow::StreamWindow(Window *mainWindow, const QString &channelLogin)
                                                   ? "Streams"
                                                   : channels.join(" + "));
                      });
-    this->signalHolder_.managedConnect(mainWindow->closed, [this, watchView] {
-        // Chatterino is about to exit, so don't rely on the destructor
-        watchView->stopAll();
+    this->signalHolder_.managedConnect(mainWindow->closed, [this] {
         this->close();
     });
 
