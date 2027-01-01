@@ -19,8 +19,8 @@ class FontWeightWidget : public QWidget
 public:
     FontWeightWidget(const QFont &startFont, QWidget *parent = nullptr);
 
-    /// Update the font family, resetting the selected font weight to the weight
-    /// that's closest to "normal".
+    /// Update the font family, selecting the font weight that's closest to the
+    /// one selected by the user.
     void setFamily(const QString &family);
 
     /// Gets the currently selected font weight.
@@ -31,6 +31,7 @@ Q_SIGNALS:
 
 private:
     QListWidget *list;
+    int selectedWeight = QFont::Normal;
 };
 
 }  // namespace chatterino

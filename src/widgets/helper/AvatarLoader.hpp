@@ -26,6 +26,9 @@ public:
     /// pixmap, and `loaded` is emitted once it's available.
     QPixmap get(const QString &login);
 
+    /// Loads a picture that isn't from Twitch. Use the same key for `get`.
+    void load(const QString &key, const QString &url);
+
     Q_SIGNAL void loaded(const QString &login, const QPixmap &avatar);
 
 private:

@@ -273,6 +273,8 @@ public:
     IntSetting listDetailFontSize = {"/appearance/listDetail/fontSize", 0};
     IntSetting listDetailFontWeight = {"/appearance/listDetail/fontWeight",
                                        QFont::Bold};
+    /// Index of the option in the settings, see ChannelList::updateFonts
+    IntSetting listTextRendering = {"/appearance/listTextRendering", 0};
     BoolSetting hideReplyContext = {"/appearance/hideReplyContext", false};
     BoolSetting showReplyButton = {"/appearance/showReplyButton", false};
     BoolSetting stripReplyMention = {"/appearance/stripReplyMention", true};
@@ -703,7 +705,16 @@ public:
     BoolSetting watchLayoutShowTabs = {"/misc/watchLayout/showTabs", false};
     /// Comma separated logins
     QStringSetting watchlist = {"/misc/watchLayout/watchlist", ""};
+    /// JSON, see YouTube.hpp
+    QStringSetting youtubeChannels = {"/misc/watchLayout/youtubeChannels",
+                                      "[]"};
+    QStringSetting youtubeApiKey = {"/external/youtube/apiKey", ""};
     BoolSetting followRaids = {"/misc/watchLayout/followRaids", true};
+    BoolSetting streamStats = {"/misc/watchLayout/stats", false};
+    BoolSetting alertLive = {"/misc/watchLayout/alerts/live", true};
+    BoolSetting alertWhispers = {"/misc/watchLayout/alerts/whispers", true};
+    /// Show alerts as desktop notifications
+    BoolSetting alertPopups = {"/misc/watchLayout/alerts/popups", true};
     BoolSetting streamPopoutOnTop = {"/misc/watchLayout/popoutOnTop", true};
     IntSetting streamPaneVolume = {"/misc/watchLayout/volume", 70};
     QStringSetting mpvPath = {"/external/mpv/path", ""};

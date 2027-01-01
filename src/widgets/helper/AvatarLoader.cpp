@@ -7,6 +7,7 @@
 #include "common/network/NetworkRequest.hpp"
 #include "common/network/NetworkResult.hpp"
 #include "providers/twitch/api/Helix.hpp"
+#include "providers/youtube/YouTube.hpp"
 
 #include <QCoreApplication>
 #include <QPainter>
@@ -69,7 +70,7 @@ QPixmap AvatarLoader::get(const QString &login)
         return *it;
     }
 
-    if (!this->requested_.contains(login))
+    if (!youtube::isYouTube(login) && !this->requested_.contains(login))
     {
         this->requested_.insert(login);
         this->queue_.append(login);
@@ -79,6 +80,15 @@ QPixmap AvatarLoader::get(const QString &login)
         }
     }
     return {};
+}
+
+void AvatarLoader::load(const QString &key, const QString &url)
+{
+    if (!this->requested_.contains(key))
+    {
+        this->requested_.insert(key);
+        this->download(key, url);
+    }
 }
 
 void AvatarLoader::requestUsers()

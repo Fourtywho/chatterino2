@@ -19,6 +19,7 @@
 #include "singletons/Updates.hpp"
 #include "util/AttachToConsole.hpp"
 #include "util/IpcQueue.hpp"
+#include "util/SettingsTransfer.hpp"
 
 #ifdef Q_OS_MACOS
 #    include "util/MacOsHelpers.h"
@@ -27,6 +28,7 @@
 #include <QApplication>
 #include <QCommandLineParser>
 #include <QMessageBox>
+#include <QProcess>
 #include <QSslSocket>
 #include <QStringList>
 #ifdef Q_OS_WIN
@@ -140,6 +142,8 @@ int main(int argc, char **argv)
         qCInfo(chatterinoApp) << "Chatterino Qt SSL active backend protocols:"
                               << QSslSocket::supportedProtocols();
 
+        transfer::applyPendingImport(paths->settingsDirectory);
+
         Settings settings(modes, args, paths->settingsDirectory);
 
         Updates updates(modes, *paths, settings);
@@ -150,6 +154,12 @@ int main(int argc, char **argv)
         Helix::initialize();
 
         runGui(a, modes, *paths, settings, args, updates);
+    }
+
+    if (transfer::isRestartRequested())
+    {
+        QProcess::startDetached(QCoreApplication::applicationFilePath(),
+                                QCoreApplication::arguments().mid(1));
     }
     return 0;
 }

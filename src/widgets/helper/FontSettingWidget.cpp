@@ -21,6 +21,7 @@ FontSettingWidget::FontSettingWidget(const QString &label,
     , sizeSetting(size)
     , weightSetting(weight)
     , currentLabel(new QLabel)
+    , bold(new QCheckBox("Bold"))
 {
     auto *layout = new QHBoxLayout;
     auto *button = new QToolButton;
@@ -39,23 +40,26 @@ FontSettingWidget::FontSettingWidget(const QString &label,
     layout->addStretch(1);
     layout->addWidget(this->currentLabel);
     layout->addWidget(button);
+    layout->addWidget(this->bold);
     layout->setContentsMargins(0, 0, 0, 0);
 
     button->setIcon(QIcon(":/buttons/edit.svg"));
 
+    // Only emitted if the user changes it
+    QObject::connect(
+        this->bold, &QCheckBox::clicked, this, [this](bool checked) {
+            this->weightSetting = int(checked ? QFont::Bold : QFont::Normal);
+        });
     QObject::connect(button, &QToolButton::clicked, this,
                      &FontSettingWidget::showDialog);
 }
 
 void FontSettingWidget::updateCurrentLabel()
 {
-    auto text = QStringLiteral("%1, %2pt")
-                    .arg(this->familySetting.getValue())
-                    .arg(this->sizeSetting.getValue());
-    if (this->weightSetting >= QFont::DemiBold)
-    {
-        text += ", bold";
-    }
+    const auto text = QStringLiteral("%1, %2pt")
+                          .arg(this->familySetting.getValue())
+                          .arg(this->sizeSetting.getValue());
+    this->bold->setChecked(this->weightSetting >= QFont::DemiBold);
     this->currentLabel->setText(text);
 }
 

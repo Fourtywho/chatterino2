@@ -43,6 +43,8 @@ public:
         Discover,
         /// Results of searching all of Twitch
         Search,
+        /// Saved channels and search results on YouTube
+        YouTube,
     };
 
     /// @param window Tabs are opened in this window
@@ -57,6 +59,13 @@ public:
     void focusSearch();
     /// Filters this list. For Source::Search, this starts a new search.
     void setQuery(const QString &query);
+
+    // These are only for Source::YouTube
+
+    /// Searches YouTube for the current query
+    void searchYouTube();
+    /// Saves and watches a video or channel
+    void openYouTube(const QString &id);
 
 private:
     void themeChangedEvent() override;
@@ -73,6 +82,15 @@ private:
     void loadWatchlist();
     void loadSearch();
     void loadDiscover();
+    void loadYouTube();
+    void loadYouTubeAvatars();
+    /// The list shows results of a search instead of saved channels
+    bool isSearchingYouTube() const;
+    /// Whether clicking a channel that isn't known to be live opens it
+    bool mayBeLive() const;
+    void showYouTubeMenu(QPoint position, const QString &id);
+    /// The current video of a channel if it's known
+    QString watchTarget(const QString &channelLogin) const;
     /// Finishes one request started by loadWatchlist, loadSearch or loadDiscover
     void finishRequest(const std::vector<HelixStream> &streams,
                        const QString &error);
@@ -149,6 +167,9 @@ private:
     QString channelsError;
     // Error from the latest request for live channels
     QString streamsError;
+
+    // Shows results of this search instead of saved channels on YouTube
+    QString youtubeSearch;
 
     bool loadingChannels{};
     bool loadingStreams{};

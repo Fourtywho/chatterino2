@@ -15,7 +15,7 @@ StreamPopout::StreamPopout(StreamPane *player)
     : BaseWindow({BaseWindow::EnableCustomFrame, BaseWindow::DisableLayoutSave,
                   BaseWindow::ClearBuffersOnDpiChange})
 {
-    this->setWindowTitle(player->channel());
+    this->setWindowTitle(player->displayName());
     this->resize(int(800 * this->scale()), int(490 * this->scale()));
     this->setTopMost(getSettings()->streamPopoutOnTop);
 

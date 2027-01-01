@@ -7,6 +7,7 @@
 #include "common/QLogging.hpp"
 #include "providers/twitch/api/Helix.hpp"
 #include "providers/twitch/eventsub/RaidNotifier.hpp"
+#include "providers/youtube/YouTube.hpp"
 #include "singletons/Settings.hpp"
 #include "singletons/Theme.hpp"
 #include "util/Helpers.hpp"
@@ -15,6 +16,7 @@
 #include "widgets/helper/StreamTitleLabel.hpp"
 
 #include <QComboBox>
+#include <QDateTime>
 #include <QDesktopServices>
 #include <QHBoxLayout>
 #include <QJsonArray>
@@ -36,6 +38,7 @@
 #include <QWheelEvent>
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <vector>
 
@@ -56,6 +59,45 @@ const QString WHEEL_MESSAGE = QStringLiteral("chatterino-wheel");
 
 /// Volume change in percent for one step of the mouse wheel
 constexpr int WHEEL_VOLUME_STEP = 5;
+
+/// Indices of STATS
+enum class Stat : std::uint8_t {
+    Width,
+    Height,
+    Fps,
+    Codec,
+    HardwareDecoder,
+    VideoBitrate,
+    AudioBitrate,
+    Buffer,
+    TimePos,
+    DroppedOutput,
+    DroppedDecoder,
+    DownloadSpeed,
+    Count,
+};
+
+/// Properties of mpv
+constexpr std::array<const char *, size_t(Stat::Count)> STATS{
+    "width",
+    "height",
+    "estimated-vf-fps",
+    "video-format",
+    "hwdec-current",
+    "video-bitrate",
+    "audio-bitrate",
+    "demuxer-cache-duration",
+    "time-pos",
+    "frame-drop-count",
+    "decoder-frame-drop-count",
+    "cache-speed",
+};
+
+/// Requests for stats use their index after this ID
+constexpr int STATS_REQUEST = 100;
+constexpr int CACHE_TIME_REQUEST = 50;
+constexpr int STATS_OVERLAY = 7;
+constexpr size_t MAX_BROADCAST_OFFSETS = 5;
 
 const QString MUTED_SLIDER_STYLE = QStringLiteral(R"(
 QSlider::groove:horizontal {
@@ -119,6 +161,8 @@ StreamPane::StreamPane(QWidget *parent)
     , infoTimer_(new QTimer(this))
     , raidTimer_(new QTimer(this))
     , raidExpiryTimer_(new QTimer(this))
+    , statsTimer_(new QTimer(this))
+    , segmentTimer_(new QTimer(this))
 {
     this->ui_.video = new QWidget;
     // mpv needs a real window to render into. Don't turn the rest of Chatterino
@@ -143,13 +187,15 @@ StreamPane::StreamPane(QWidget *parent)
         return button;
     };
     this->ui_.openBrowser =
-        makeButton("Open in browser", "Open this channel on twitch.tv");
+        makeButton("Open in browser", "Open this channel's website");
     this->ui_.openBrowser->hide();
-    QObject::connect(this->ui_.openBrowser, &QToolButton::clicked, this,
-                     [this] {
-                         QDesktopServices::openUrl(
-                             QUrl("https://www.twitch.tv/" + this->channel_));
-                     });
+    QObject::connect(
+        this->ui_.openBrowser, &QToolButton::clicked, this, [this] {
+            QDesktopServices::openUrl(
+                QUrl(youtube::isYouTube(this->channel_)
+                         ? youtube::url(this->channel_)
+                         : "https://www.twitch.tv/" + this->channel_));
+        });
     this->ui_.list = makeButton("List", "Show or hide the channel list");
     this->ui_.tabs = makeButton("Tabs", "Show or hide your regular chat tabs");
     this->ui_.newWindow =
@@ -171,6 +217,24 @@ StreamPane::StreamPane(QWidget *parent)
         this->cancelRaid();
         this->sendCommand({"show-text", "Staying on this channel", 2000});
     });
+    this->ui_.stats =
+        makeButton("Stats", "Show or hide buffer, delay and quality");
+    this->ui_.stats->setCheckable(true);
+    this->ui_.stats->setChecked(getSettings()->streamStats);
+    QObject::connect(this->ui_.stats, &QToolButton::clicked, this,
+                     [this](bool checked) {
+                         getSettings()->streamStats = checked;
+                         this->setStatsVisible(checked);
+                     });
+    this->segmentTimer_->setSingleShot(true);
+    this->segmentTimer_->setInterval(400);
+    QObject::connect(this->segmentTimer_, &QTimer::timeout, this, [this] {
+        this->sendCommand({"get_property", "demuxer-cache-time"},
+                          CACHE_TIME_REQUEST);
+    });
+    this->statsTimer_->setInterval(1000);
+    QObject::connect(this->statsTimer_, &QTimer::timeout, this,
+                     &StreamPane::requestStats);
     this->ui_.reload = makeButton({}, "Reload stream");
     this->ui_.stop = makeButton({}, "Stop stream");
     this->ui_.close = makeButton("Close", "Close this stream");
@@ -201,6 +265,7 @@ StreamPane::StreamPane(QWidget *parent)
     controls->addWidget(this->ui_.title, 1);
     controls->addWidget(this->ui_.stay);
     controls->addWidget(this->ui_.quality);
+    controls->addWidget(this->ui_.stats);
     controls->addWidget(this->ui_.reload);
     controls->addWidget(this->ui_.stop);
     controls->addWidget(this->ui_.mute);
@@ -227,7 +292,7 @@ StreamPane::StreamPane(QWidget *parent)
     layout->setSpacing(0);
     layout->addLayout(this->ui_.stack, 1);
     layout->addLayout(controls);
-    this->setMinimumWidth(600);
+    this->setMinimumWidth(660);
     this->setMinimumHeight(160);
 
     QObject::connect(this->ui_.list, &QToolButton::clicked, this,
@@ -309,6 +374,7 @@ StreamPane::StreamPane(QWidget *parent)
         this->sendCommand(
             {"set_property", "volume", this->ui_.volume->value()});
         this->sendCommand({"set_property", "mute", this->muted_});
+        this->setStatsVisible(this->ui_.stats->isChecked());
     });
     QObject::connect(this->ipc_, &QLocalSocket::readyRead, this,
                      &StreamPane::readPlayerMessages);
@@ -350,6 +416,16 @@ StreamPane::~StreamPane()
 QString StreamPane::channel() const
 {
     return this->channel_;
+}
+
+QString StreamPane::displayName() const
+{
+    if (!youtube::isYouTube(this->channel_))
+    {
+        return this->channel_;
+    }
+    return this->channelName_.isEmpty() ? youtube::fallbackName(this->channel_)
+                                        : this->channelName_;
 }
 
 bool StreamPane::isPlaying() const
@@ -445,6 +521,26 @@ void StreamPane::readPlayerMessages()
     {
         const auto message =
             QJsonDocument::fromJson(this->ipc_->readLine()).object();
+        const auto requestID = message["request_id"].toInt();
+        if (requestID == CACHE_TIME_REQUEST && message["data"].isDouble())
+        {
+            this->broadcastOffsets_.push_back(this->segmentEnd_ -
+                                              message["data"].toDouble());
+            if (this->broadcastOffsets_.size() > MAX_BROADCAST_OFFSETS)
+            {
+                this->broadcastOffsets_.pop_front();
+            }
+            continue;
+        }
+        if (requestID >= STATS_REQUEST)
+        {
+            this->stats_.append(message["data"]);
+            if (this->stats_.size() == qsizetype(STATS.size()))
+            {
+                this->showStats();
+            }
+            continue;
+        }
         if (message["event"].toString() != "client-message")
         {
             continue;
@@ -457,6 +553,137 @@ void StreamPane::readPlayerMessages()
     }
 }
 
+void StreamPane::readStreamlinkLog(bool finished)
+{
+    static const QByteArray segmentPrefix = "[chatterino][info] segment-end ";
+
+    if (!this->streamlink_.isNull())
+    {
+        this->logLine_ += this->streamlink_->readAllStandardError();
+    }
+    if (finished && !this->logLine_.isEmpty())
+    {
+        this->logLine_ += '\n';
+    }
+
+    bool changed = false;
+    qsizetype end = -1;
+    while ((end = this->logLine_.indexOf('\n')) >= 0)
+    {
+        const auto line = this->logLine_.left(end + 1);
+        this->logLine_.remove(0, end + 1);
+        if (line.startsWith(segmentPrefix))
+        {
+            this->segmentEnd_ =
+                line.mid(segmentPrefix.size()).trimmed().toDouble();
+            // If there are multiple segments, only the last one is measured
+            this->segmentTimer_->start();
+        }
+        else if (!line.contains("StreamlinkPlugins"))
+        {
+            // Streamlink warns that our plugin doesn't add any websites
+            this->log_ += QString::fromUtf8(line);
+            changed = true;
+        }
+    }
+    if (changed)
+    {
+        this->updateQualities();
+        this->log_ = this->log_.right(MAX_LOG_LENGTH);
+    }
+}
+
+void StreamPane::setStatsVisible(bool visible)
+{
+    if (visible)
+    {
+        this->statsTimer_->start();
+        this->requestStats();
+        return;
+    }
+    this->statsTimer_->stop();
+    this->sendMessage({{"command", QJsonObject{
+                                       {"name", "osd-overlay"},
+                                       {"id", STATS_OVERLAY},
+                                       {"format", "none"},
+                                       {"data", ""},
+                                   }}});
+}
+
+void StreamPane::requestStats()
+{
+    // Responses have the same order
+    this->stats_ = {};
+    for (size_t i = 0; i < STATS.size(); ++i)
+    {
+        this->sendCommand({"get_property", STATS.at(i)},
+                          STATS_REQUEST + int(i));
+    }
+}
+
+void StreamPane::showStats()
+{
+    if (!this->statsTimer_->isActive())
+    {
+        return;
+    }
+
+    const auto get = [this](Stat stat) {
+        return this->stats_.at(qsizetype(stat));
+    };
+    const auto number = [&](Stat stat, double factor, int decimals,
+                            const QString &unit) {
+        const auto value = get(stat);
+        return value.isDouble()
+                   ? QString::number(value.toDouble() * factor, 'f', decimals) %
+                         unit
+                   : QString("-");
+    };
+
+    QString delay = "-";
+    if (!this->broadcastOffsets_.empty() && get(Stat::TimePos).isDouble())
+    {
+        // Use the median, since single measurements might be off
+        auto offsets = this->broadcastOffsets_;
+        std::ranges::sort(offsets);
+        const auto position =
+            offsets[offsets.size() / 2] + get(Stat::TimePos).toDouble();
+        const auto now = double(QDateTime::currentMSecsSinceEpoch()) / 1000.0;
+        delay = QString::number(std::max(now - position, 0.0), 'f', 1) % u" s";
+    }
+
+    const auto decoder = get(Stat::HardwareDecoder).toString();
+    const int dropped =
+        get(Stat::DroppedOutput).toInt() + get(Stat::DroppedDecoder).toInt();
+    const QStringList lines{
+        u"Delay to live: " % delay,
+        u"Buffer: " % number(Stat::Buffer, 1, 1, " s"),
+        u"Video: " % QString::number(get(Stat::Width).toInt()) % u'x' %
+            QString::number(get(Stat::Height).toInt()) % u", " %
+            number(Stat::Fps, 1, 0, " fps") % u", " %
+            get(Stat::Codec).toString(),
+        u"Bitrate: " % number(Stat::VideoBitrate, 1e-6, 1, " Mbps") %
+            u" video, " % number(Stat::AudioBitrate, 1e-3, 0, " kbps") %
+            u" audio",
+        u"Download: " % number(Stat::DownloadSpeed, 8e-6, 1, " Mbps"),
+        u"Dropped frames: " % QString::number(dropped),
+        u"Decoder: " % (decoder.isEmpty() || decoder == "no"
+                            ? QString("CPU")
+                            : u"GPU (" % decoder % u')'),
+    };
+    // Top left with an outline
+    const QString data = R"({\an7\pos(14,12)\fs22\bord2\shad0\3c&H000000&})" %
+                         lines.join(R"(\N)");
+    this->sendMessage({{"command", QJsonObject{
+                                       {"name", "osd-overlay"},
+                                       {"id", STATS_OVERLAY},
+                                       {"format", "ass-events"},
+                                       {"data", data},
+                                       {"res_x", 0},
+                                       {"res_y", 720},
+                                   }}});
+}
+
 void StreamPane::themeChangedEvent()
 {
     BaseWidget::themeChangedEvent();
@@ -465,12 +692,62 @@ void StreamPane::themeChangedEvent()
 
 void StreamPane::updateTitle()
 {
-    this->ui_.title->setStream(this->channel_, this->streamTitle_,
+    this->ui_.title->setStream(this->displayName(), this->streamTitle_,
                                formatStreamUptime(this->streamStartedAt_));
 }
 
 void StreamPane::loadStreamInfo()
 {
+    if (youtube::isYouTube(this->channel_))
+    {
+        const auto update = [this, channel = this->channel_](
+                                const QString &title,
+                                const QString &channelName,
+                                const QString &startedAt) {
+            if (this->channel_ != channel)
+            {
+                return;
+            }
+            const bool isNewName = this->channelName_ != channelName;
+            this->streamTitle_ = title;
+            this->channelName_ = channelName;
+            this->streamStartedAt_ = startedAt;
+            this->updateTitle();
+            if (isNewName)
+            {
+                this->channelChanged(this->displayName());
+            }
+        };
+        const auto video = youtube::videoID(this->channel_);
+        // These rarely change, so don't request them every minute
+        if (video.isEmpty() || !this->streamTitle_.isEmpty())
+        {
+            return;
+        }
+        if (youtube::hasApiKey())
+        {
+            youtube::fetchVideos(
+                {video}, this,
+                [update](const auto &videos) {
+                    if (!videos.empty())
+                    {
+                        update(videos.front().title, videos.front().channelName,
+                               videos.front().startedAt);
+                    }
+                },
+                [](const QString & /*error*/) {});
+        }
+        else
+        {
+            youtube::fetchTitle(
+                this->channel_, this,
+                [update](const QString &title, const QString &channelName) {
+                    update(title, channelName, {});
+                });
+        }
+        return;
+    }
+
     QPointer self(this);
     getHelix()->fetchStreams(
         {}, {this->channel_},
@@ -628,15 +905,18 @@ void StreamPane::play(const QString &channelLogin)
     const bool isFirst = this->channel_.isEmpty();
     const bool isOtherChannel = this->channel_ != channelLogin;
     this->channel_ = channelLogin;
-    this->channelChanged(channelLogin);
     this->log_.clear();
+    this->logLine_.clear();
+    this->broadcastOffsets_.clear();
     if (isOtherChannel)
     {
+        this->channelName_.clear();
         this->streamTitle_.clear();
         this->streamStartedAt_.clear();
         this->raidSubscription_.reset();
         this->raidSourceID_.clear();
     }
+    this->channelChanged(this->displayName());
     this->updateTitle();
     this->loadStreamInfo();
     this->infoTimer_->start();
@@ -671,9 +951,14 @@ void StreamPane::play(const QString &channelLogin)
     this->streamlink_->setStandardOutputProcess(this->mpv_);
 
     this->streamlink_->setProgram(getStreamlinkPath());
-    this->streamlink_->setArguments(
-        getStreamlinkArguments(channelLogin, this->quality_)
-        << "--stdout" << "--loglevel" << "info");
+    auto arguments = getStreamlinkArguments(channelLogin, this->quality_)
+                     << "--stdout" << "--loglevel" << "info";
+    const auto plugins = getStreamlinkPluginDirectory();
+    if (!plugins.isEmpty())
+    {
+        arguments << "--plugin-dir" << plugins;
+    }
+    this->streamlink_->setArguments(arguments);
     this->mpv_->setProgram(mpvPath);
     this->mpv_->setArguments({
         "--wid=" + QString::number(this->playerWindow_),
@@ -691,13 +976,10 @@ void StreamPane::play(const QString &channelLogin)
     this->mpv_->setStandardOutputFile(QProcess::nullDevice());
     this->mpv_->setStandardErrorFile(QProcess::nullDevice());
 
-    QObject::connect(
-        this->streamlink_, &QProcess::readyReadStandardError, this, [this] {
-            this->log_ +=
-                QString::fromUtf8(this->streamlink_->readAllStandardError());
-            this->updateQualities();
-            this->log_ = this->log_.right(MAX_LOG_LENGTH);
-        });
+    QObject::connect(this->streamlink_, &QProcess::readyReadStandardError, this,
+                     [this] {
+                         this->readStreamlinkLog(false);
+                     });
     QObject::connect(
         this->streamlink_, &QProcess::errorOccurred, this,
         [this](QProcess::ProcessError error) {
@@ -720,6 +1002,7 @@ void StreamPane::play(const QString &channelLogin)
     // mpv keeps playing what it buffered after Streamlink exits, so the stream
     // has only ended once mpv is done.
     QObject::connect(this->mpv_, &QProcess::finished, this, [this] {
+        this->readStreamlinkLog(true);
         const auto log = this->log_.trimmed();
         this->stopProcesses();
         if (!this->raidTarget_.isEmpty())
@@ -734,6 +1017,14 @@ void StreamPane::play(const QString &channelLogin)
             this->showMessage(
                 "This stream is copy-protected (DRM), so it only plays in a "
                 "browser.",
+                true);
+            return;
+        }
+        if (youtube::isYouTube(this->channel_) && log.contains("VOD"))
+        {
+            this->showMessage(
+                "This isn't live right now. Only live videos can be played "
+                "here.",
                 true);
             return;
         }
@@ -772,6 +1063,8 @@ void StreamPane::stopProcesses()
 {
     this->ipcTimer_->stop();
     this->infoTimer_->stop();
+    this->statsTimer_->stop();
+    this->segmentTimer_->stop();
     this->ipc_->abort();
     // mpv first, so that it doesn't play the rest of its buffer
     dispose(this->mpv_);
@@ -794,14 +1087,18 @@ void StreamPane::connectToPlayer()
     }
 }
 
-void StreamPane::sendCommand(const QJsonArray &command)
+void StreamPane::sendCommand(const QJsonArray &command, int requestID)
+{
+    this->sendMessage({{"command", command}, {"request_id", requestID}});
+}
+
+void StreamPane::sendMessage(const QJsonObject &message)
 {
     if (this->ipc_->state() != QLocalSocket::ConnectedState)
     {
         return;
     }
-    this->ipc_->write(QJsonDocument(QJsonObject{{"command", command}})
-                          .toJson(QJsonDocument::Compact) +
+    this->ipc_->write(QJsonDocument(message).toJson(QJsonDocument::Compact) +
                       '\n');
 }
 

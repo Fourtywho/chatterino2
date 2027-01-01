@@ -6,6 +6,8 @@
 
 #include "Application.hpp"
 #include "providers/twitch/TwitchIrcServer.hpp"
+#include "providers/youtube/YouTube.hpp"
+#include "providers/youtube/YouTubeChat.hpp"
 #include "singletons/Settings.hpp"
 #include "widgets/splits/Split.hpp"
 #include "widgets/StreamPane.hpp"
@@ -14,11 +16,13 @@
 #include "widgets/Window.hpp"
 
 #include <QLabel>
+#include <QPointer>
 #include <QSplitter>
 #include <QToolButton>
 #include <QVBoxLayout>
 
 #include <algorithm>
+#include <memory>
 
 namespace chatterino {
 
@@ -96,7 +100,21 @@ void WatchView::showIn(size_t index, const QString &channelLogin)
     }
 
     auto &row = this->rows_.at(index);
-    row.chat->setChannel(getApp()->getTwitch()->getOrAddChannel(channelLogin));
+    if (youtube::isYouTube(channelLogin))
+    {
+        row.chat->setChannel(ChannelPtr(std::make_shared<YouTubeChat>(
+            channelLogin, [player = QPointer(row.player),
+                           chat = QPointer(row.chat), channelLogin] {
+                return player != nullptr && chat != nullptr &&
+                       player->isPlaying() &&
+                       player->channel() == channelLogin && chat->isVisible();
+            })));
+    }
+    else
+    {
+        row.chat->setChannel(
+            getApp()->getTwitch()->getOrAddChannel(channelLogin));
+    }
     updateChat(row);
     row.player->play(channelLogin);
     this->notifyChannels();
@@ -121,7 +139,7 @@ void WatchView::notifyChannels()
     {
         if (!row.player->channel().isEmpty())
         {
-            channels.append(row.player->channel());
+            channels.append(row.player->displayName());
         }
     }
     this->channelsChanged(channels);
@@ -293,6 +311,9 @@ void WatchView::addRow()
                      &WatchView::toggleSidebarRequested);
     QObject::connect(player, &StreamPane::toggleTabsRequested, this,
                      &WatchView::toggleTabsRequested);
+    // The name might be loaded later
+    QObject::connect(player, &StreamPane::channelChanged, this,
+                     &WatchView::notifyChannels);
     QObject::connect(
         player, &StreamPane::raidFollowed, this,
         [this, player](const QString &channelLogin) {

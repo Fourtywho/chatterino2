@@ -43,9 +43,14 @@ QString findMpv();
 
 /// Streamlink arguments that open the channel with the user's additional options
 ///
+/// @param channelLogin Login or an ID of a YouTube video or channel
 /// @param quality Use the best quality if this is empty. If a stream doesn't have
 ///                this quality, the next lower resolution is used.
 QStringList getStreamlinkArguments(const QString &channelLogin,
                                    const QString &quality);
+
+/// Directory with a small plugin that makes Streamlink log when each downloaded
+/// part of a stream was broadcast: "[chatterino][info] segment-end <unix time>"
+QString getStreamlinkPluginDirectory();
 
 }  // namespace chatterino

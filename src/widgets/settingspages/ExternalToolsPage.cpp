@@ -10,17 +10,22 @@
 #include "util/Clipboard.hpp"
 #include "util/Helpers.hpp"
 #include "util/ImageUploader.hpp"
+#include "util/SettingsTransfer.hpp"
 #include "util/StreamLink.hpp"
 #include "widgets/settingspages/SettingWidget.hpp"
 
+#include <QDir>
+#include <QFileDialog>
 #include <QFormLayout>
 #include <QGroupBox>
 #include <QHBoxLayout>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLabel>
+#include <QLineEdit>
 #include <QMessageBox>
 #include <QPushButton>
+#include <QStandardPaths>
 
 #include <algorithm>
 
@@ -82,6 +87,83 @@ void importImageUploaderSettings(QWidget *parent)
         QMessageBox::warning(
             parent, "Import Failed",
             "No valid image uploader settings found in the JSON.");
+    }
+}
+
+}  // namespace
+
+namespace {
+
+void exportSettings(QWidget *parent)
+{
+    const auto path = QFileDialog::getSaveFileName(
+        parent, "Export settings",
+        QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation) +
+            "/chatterino-watch-settings.json",
+        "Settings (*.json)");
+    if (path.isEmpty())
+    {
+        return;
+    }
+    const auto error = transfer::exportTo(path);
+    if (error.isEmpty())
+    {
+        QMessageBox::information(
+            parent, "Export settings",
+            "Saved to " + QDir::toNativeSeparators(path) +
+                "\n\nYour Twitch login and API keys aren't in this file.");
+    }
+    else
+    {
+        QMessageBox::warning(parent, "Export settings", error);
+    }
+}
+
+void importSettings(QWidget *parent)
+{
+    const auto path = QFileDialog::getOpenFileName(
+        parent, "Import settings",
+        QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation),
+        "Settings (*.json)");
+    if (path.isEmpty())
+    {
+        return;
+    }
+    const auto preview = transfer::open(path);
+    if (!preview.error.isEmpty())
+    {
+        QMessageBox::warning(parent, "Import settings", preview.error);
+        return;
+    }
+
+    QMessageBox box(
+        QMessageBox::Question, "Import settings",
+        "What do you want to import?\n\n\"Everything\" replaces your current "
+        "settings, tabs and watchlists, then restarts Chatterino. Your login "
+        "stays the same.\n\n\"Only watchlists\" adds the channels to your "
+        "current ones.",
+        QMessageBox::Cancel, parent);
+    auto *everything =
+        box.addButton("Everything", QMessageBox::DestructiveRole);
+    auto *watchlists =
+        box.addButton("Only watchlists", QMessageBox::AcceptRole);
+    box.setDefaultButton(QMessageBox::Cancel);
+    box.exec();
+    if (box.clickedButton() == watchlists)
+    {
+        const int added = transfer::importWatchlists(preview);
+        QMessageBox::information(parent, "Import settings",
+                                 QString("Added %1 channels.").arg(added));
+    }
+    else if (box.clickedButton() == everything)
+    {
+        const auto error = transfer::importOnNextStart(path);
+        if (!error.isEmpty())
+        {
+            QMessageBox::warning(parent, "Import settings", error);
+            return;
+        }
+        transfer::requestRestart();
     }
 }
 
@@ -180,6 +262,43 @@ void ExternalToolsPage::initLayout(GeneralPageView &layout)
             mpv.isEmpty() ? QString("Full path to mpv") : "Found: " + mpv;
         SettingWidget::lineEdit("mpv executable", s.mpvPath, mpvPlaceholder)
             ->addTo(layout, form);
+
+        layout.addDescription(
+            "Save all settings, the window layout and your watchlists to a "
+            "file. Logins and API keys are never included.");
+        auto *exportButton = new QPushButton("Export settings and watchlists");
+        auto *importButton = new QPushButton("Import...");
+        auto *row = new QHBoxLayout;
+        row->addWidget(exportButton);
+        row->addWidget(importButton);
+        row->addStretch(1);
+        layout.addLayout(row);
+        QObject::connect(exportButton, &QPushButton::clicked, this, [this] {
+            exportSettings(this);
+        });
+        QObject::connect(importButton, &QPushButton::clicked, this, [this] {
+            importSettings(this);
+        });
+    }
+
+    {
+        layout.addTitle("YouTube");
+        layout.addDescription(
+            "Live streams can be opened by pasting a link in the YouTube tab. "
+            "To also search, see who's live and read chat, create a free API "
+            "key:<br>1. Create a project in the " +
+            formatRichNamedLink("https://console.cloud.google.com/",
+                                "Google Cloud console") +
+            ".<br>2. Enable \"YouTube Data API v3\" in it.<br>3. Under "
+            "Credentials, create an API key and paste it here.<br><br>A key "
+            "allows 100 searches and about 5 hours of chat per day.");
+        auto *key = new QLineEdit(s.youtubeApiKey.getValue());
+        key->setEchoMode(QLineEdit::PasswordEchoOnEdit);
+        key->setPlaceholderText("API key");
+        QObject::connect(key, &QLineEdit::textEdited, [](const QString &text) {
+            getSettings()->youtubeApiKey = text.trimmed();
+        });
+        layout.addWidget(key, {"youtube", "api key"});
     }
 
     {

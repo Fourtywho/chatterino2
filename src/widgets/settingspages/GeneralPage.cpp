@@ -27,11 +27,13 @@
 #include "widgets/settingspages/GeneralPageView.hpp"
 #include "widgets/settingspages/SettingWidget.hpp"
 
+#include <QComboBox>
 #include <QCompleter>
 #include <QDesktopServices>
 #include <QFileDialog>
 #include <QFontDialog>
 #include <QFormLayout>
+#include <QHBoxLayout>
 #include <QLabel>
 #include <QMessageBox>
 #include <QPalette>
@@ -257,6 +259,25 @@ void GeneralPage::initLayout(GeneralPageView &layout)
                               s.listDetailFontFamily, s.listDetailFontSize,
                               s.listDetailFontWeight),
         {"font", "weight", "size", "bold"});
+    {
+        auto *widget = new QWidget;
+        auto *row = new QHBoxLayout(widget);
+        row->setContentsMargins(0, 0, 0, 0);
+        auto *rendering = new QComboBox;
+        // Keep the order in sync with ChannelList::updateFonts
+        rendering->addItems({"Automatic", "Sharper", "Smoother", "Grayscale"});
+        rendering->setCurrentIndex(s.listTextRendering);
+        rendering->setToolTip(
+            "How text in the channel lists is drawn. If it looks blurry on one "
+            "of your monitors, try the other options while looking at it.");
+        QObject::connect(rendering, &QComboBox::activated, [](int index) {
+            getSettings()->listTextRendering = index;
+        });
+        row->addWidget(new QLabel("Channel list text rendering:"));
+        row->addStretch(1);
+        row->addWidget(rendering);
+        layout.addWidget(widget, {"font", "blurry", "sharp"});
+    }
 
     SettingWidget::inverseCheckbox("Show message reply context",
                                    s.hideReplyContext)

@@ -8,8 +8,11 @@
 #include "common/LinkParser.hpp"
 #include "common/QLogging.hpp"
 #include "common/Version.hpp"
+#include "providers/youtube/YouTube.hpp"
+#include "singletons/Paths.hpp"
 #include "singletons/Settings.hpp"
 #include "singletons/WindowManager.hpp"
+#include "util/CombinePath.hpp"
 #include "widgets/dialogs/QualityPopup.hpp"
 #include "widgets/dialogs/StreamLinkErrorPopup.hpp"
 #include "widgets/Notebook.hpp"
@@ -18,6 +21,7 @@
 
 #include <QDir>
 #include <QErrorMessage>
+#include <QFile>
 #include <QFileInfo>
 #include <QProcess>
 #include <QRegularExpression>
@@ -257,10 +261,55 @@ QStringList getStreamlinkArguments(const QString &channelLogin,
     // It comes first, so that the user's options can override it.
     QStringList args{"--twitch-supported-codecs", "h264,h265,av1"};
     args << QProcess::splitCommand(getSettings()->streamlinkOpts.getValue());
-    args << "twitch.tv/" + channelLogin
+    args << (youtube::isYouTube(channelLogin) ? youtube::url(channelLogin)
+                                              : "twitch.tv/" + channelLogin)
          << (qualityOverride.isEmpty() ? "best"
                                        : withFallbacks(qualityOverride));
     return args;
+}
+
+QString getStreamlinkPluginDirectory()
+{
+    // Streamlink runs all files in this directory. If this doesn't work with a
+    // future version, only the delay isn't shown.
+    static const QByteArray plugin = R"(# Written by Chatterino Watch
+try:
+    import logging
+    from datetime import timedelta
+
+    from streamlink.stream.hls import HLSStreamWriter
+
+    _log = logging.getLogger("streamlink.chatterino")
+    _write = HLSStreamWriter.write
+
+    def write(self, segment, result, *data):
+        returned = _write(self, segment, result, *data)
+        try:
+            is_map = bool(data and data[0])
+            if segment.date and not is_map and not self.should_filter_segment(segment):
+                end = segment.date + timedelta(seconds=segment.duration)
+                _log.info(f"segment-end {end.timestamp():.3f}")
+        except Exception:
+            pass
+        return returned
+
+    HLSStreamWriter.write = write
+except Exception:
+    pass
+)";
+
+    static const QString directory = [] {
+        const auto path = combinePath(getApp()->getPaths().miscDirectory,
+                                      "StreamlinkPlugins");
+        QDir().mkpath(path);
+        QFile file(combinePath(path, "chatterino_watch.py"));
+        if (!file.open(QIODevice::WriteOnly) || file.write(plugin) < 0)
+        {
+            return QString{};
+        }
+        return path;
+    }();
+    return directory;
 }
 
 void getStreamQualities(const QString &channelURL,

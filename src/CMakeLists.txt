@@ -285,6 +285,8 @@ set(SOURCE_FILES
         controllers/nicknames/NicknamesModel.hpp
         controllers/nicknames/Nickname.hpp
 
+        controllers/notifications/AlertCenter.cpp
+        controllers/notifications/AlertCenter.hpp
         controllers/notifications/NotificationController.cpp
         controllers/notifications/NotificationController.hpp
         controllers/notifications/NotificationModel.cpp
@@ -526,6 +528,11 @@ set(SOURCE_FILES
         providers/twitch/TwitchIrc.hpp
         providers/twitch/TwitchIrcServer.cpp
         providers/twitch/TwitchIrcServer.hpp
+        providers/youtube/YouTube.cpp
+        providers/youtube/YouTube.hpp
+        providers/youtube/YouTubeChat.cpp
+        providers/youtube/YouTubeChat.hpp
+
         providers/twitch/TwitchUser.cpp
         providers/twitch/TwitchUser.hpp
         providers/twitch/TwitchUsers.cpp
@@ -656,6 +663,8 @@ set(SOURCE_FILES
         util/SelfCheck.hpp
         util/SharedPtrElementLess.hpp
         util/SignalListener.hpp
+        util/SettingsTransfer.cpp
+        util/SettingsTransfer.hpp
         util/StreamLink.cpp
         util/StreamLink.hpp
         util/TabHistory.cpp

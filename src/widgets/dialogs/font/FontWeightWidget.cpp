@@ -23,6 +23,10 @@ QList<int> getWeights(const QString &family)
     QList<int> weights;
     QStringList styles = QFontDatabase::styles(family);
 
+    // These always work, because a missing bold style is synthesized
+    weights.append(QFont::Normal);
+    weights.append(QFont::Bold);
+
     for (const QString &style : styles)
     {
         int weight = QFontDatabase::weight(family, style);
@@ -45,11 +49,8 @@ FontWeightWidget::FontWeightWidget(const QFont &startFont, QWidget *parent)
 
     this->setLayout(layout);
 
+    this->selectedWeight = startFont.weight();
     this->setFamily(startFont.family());
-    if (IntItem *item = findIntItemInList(this->list, startFont.weight()))
-    {
-        this->list->setCurrentItem(item);
-    }
 
     layout->addWidget(new QLabel("Weight"));
     layout->addWidget(this->list);
@@ -59,6 +60,7 @@ FontWeightWidget::FontWeightWidget(const QFont &startFont, QWidget *parent)
                      [this](int row) {
                          if (row >= 0)
                          {
+                             this->selectedWeight = this->getSelected();
                              Q_EMIT this->selectedChanged();
                          }
                      });
@@ -94,7 +96,7 @@ void FontWeightWidget::setFamily(const QString &family)
     int startRow = 0;
     for (int closest = INT_MAX, i = 0; i < weights.count(); ++i)
     {
-        int diff = std::abs(weights[i] - QFont::Normal);
+        int diff = std::abs(weights[i] - this->selectedWeight);
         if (diff < closest)
         {
             closest = diff;

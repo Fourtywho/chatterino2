@@ -7,10 +7,13 @@
 #include "providers/twitch/eventsub/SubscriptionHandle.hpp"
 #include "widgets/BaseWidget.hpp"
 
+#include <QJsonArray>
 #include <QPointer>
 
+#include <deque>
+
 class QComboBox;
-class QJsonArray;
+class QJsonObject;
 class QLabel;
 class QLocalSocket;
 class QProcess;
@@ -23,7 +26,7 @@ namespace chatterino {
 
 class StreamTitleLabel;
 
-/// Plays a Twitch stream inside of this widget.
+/// Plays a stream from Twitch or YouTube inside of this widget.
 ///
 /// Streamlink downloads the stream and pipes it to mpv, which renders into a
 /// native child window.
@@ -44,6 +47,8 @@ public:
 
     /// The last played channel
     QString channel() const;
+    /// Name to show to the user
+    QString displayName() const;
     bool isPlaying() const;
 
     bool isMuted() const;
@@ -66,7 +71,7 @@ public:
 
     /// The channel raided another one that should be opened in this pane
     Q_SIGNAL void raidFollowed(const QString &channelLogin);
-    Q_SIGNAL void channelChanged(const QString &channelLogin);
+    Q_SIGNAL void channelChanged(const QString &displayName);
     /// Move this pane to its own window or back
     Q_SIGNAL void popRequested();
     Q_SIGNAL void onTopToggled(bool onTop);
@@ -85,6 +90,10 @@ private:
     /// Changes the volume because of a turned mouse wheel
     void scrollVolume(int angleDelta);
     void readPlayerMessages();
+    void readStreamlinkLog(bool finished);
+    void setStatsVisible(bool visible);
+    void requestStats();
+    void showStats();
     void updateIcons();
     void updateMuted();
     void updateTitle();
@@ -100,7 +109,8 @@ private:
     /// Ends both processes without showing a message
     void stopProcesses();
     void showMessage(const QString &message, bool showBrowserButton = false);
-    void sendCommand(const QJsonArray &command);
+    void sendCommand(const QJsonArray &command, int requestID = 0);
+    void sendMessage(const QJsonObject &message);
     void connectToPlayer();
 
     QString channel_;
@@ -114,6 +124,8 @@ private:
     bool scrollingVolume_ = false;
     /// End of Streamlink's log for the current stream
     QString log_;
+    /// Incomplete last line of the log
+    QByteArray logLine_;
 
     /// The window mpv renders into
     WId playerWindow_ = 0;
@@ -133,6 +145,18 @@ private:
     /// Stops waiting for a raid after a stream ended
     QTimer *raidExpiryTimer_;
 
+    QTimer *statsTimer_;
+    /// Waits until mpv received the segment that was just downloaded
+    QTimer *segmentTimer_;
+    /// Properties of mpv with the same order as the requested ones
+    QJsonArray stats_;
+    /// Broadcast time of the end of the last downloaded segment
+    double segmentEnd_ = 0;
+    /// Recent differences between the time of the broadcast and mpv's time
+    std::deque<double> broadcastOffsets_;
+
+    /// Name of the channel on YouTube
+    QString channelName_;
     QString streamTitle_;
     QString streamStartedAt_;
 
@@ -152,6 +176,7 @@ private:
         QToolButton *pop;
         QToolButton *onTop;
         QToolButton *stay;
+        QToolButton *stats;
         QToolButton *reload;
         QToolButton *stop;
         QToolButton *mute;

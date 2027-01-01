@@ -7,8 +7,10 @@
 #include "Application.hpp"
 #include "common/Common.hpp"
 #include "controllers/accounts/AccountController.hpp"
+#include "controllers/notifications/AlertCenter.hpp"
 #include "providers/twitch/TwitchAccount.hpp"
 #include "providers/twitch/TwitchIrcServer.hpp"
+#include "providers/youtube/YouTube.hpp"
 #include "singletons/Settings.hpp"
 #include "util/Clipboard.hpp"
 #include "util/CustomPlayer.hpp"
@@ -113,6 +115,35 @@ enum class Column : std::uint8_t {
 
 constexpr std::array SEARCH_COLUMNS{int(Column::Channel), int(Column::Category),
                                     int(Column::Title)};
+
+std::vector<HelixStream> allStreams(const std::map<QString, HelixStream> &map)
+{
+    std::vector<HelixStream> streams;
+    streams.reserve(map.size());
+    for (const auto &[login, stream] : map)
+    {
+        streams.push_back(stream);
+    }
+    return streams;
+}
+
+/// @param key Identifies the row in the list
+HelixStream fromYouTube(const youtube::Video &video, const QString &key)
+{
+    HelixStream stream;
+    stream.id = video.id;
+    stream.userId = video.channelID;
+    stream.userLogin = key;
+    stream.userName = video.channelName;
+    // There's no category, so show the title in the second line
+    stream.gameName = video.title;
+    stream.title = video.title;
+    stream.viewerCount = video.viewers;
+    stream.startedAt = video.startedAt;
+    return stream;
+}
+
+const QString YOUTUBE_CHANNEL = QStringLiteral("youtube:channel/");
 
 /// Short form for the narrow sidebar, e.g. "1.2K"
 QString formatViewers(int viewers)
@@ -389,7 +420,8 @@ ChannelList::ChannelList(Source source, Window *window, WatchView *watchView, QW
         for (auto *setting : {&getSettings()->listNameFontSize,
                               &getSettings()->listNameFontWeight,
                               &getSettings()->listDetailFontSize,
-                              &getSettings()->listDetailFontWeight})
+                              &getSettings()->listDetailFontWeight,
+                              &getSettings()->listTextRendering})
         {
             setting->connect(
                 [this] {
@@ -466,7 +498,8 @@ ChannelList::ChannelList(Source source, Window *window, WatchView *watchView, QW
             {
                 this->openChannelInNewTab(login);
             }
-            else if (channel.data(LIVE_ROLE).toBool())
+            else if (channel.data(LIVE_ROLE).toBool() ||
+                     youtube::isYouTube(login))
             {
                 this->watchChannel(login);
             }
@@ -478,8 +511,14 @@ ChannelList::ChannelList(Source source, Window *window, WatchView *watchView, QW
     QObject::connect(this->ui.list, &QTableView::customContextMenuRequested,
                      this, &ChannelList::showContextMenu);
 
-    QObject::connect(this->refreshTimer, &QTimer::timeout, this,
-                     &ChannelList::refreshStreams);
+    QObject::connect(this->refreshTimer, &QTimer::timeout, this, [this] {
+        // The number of requests to YouTube is limited
+        if (this->source != Source::YouTube ||
+            (this->isVisible() && !this->isSearchingYouTube()))
+        {
+            this->refreshStreams();
+        }
+    });
     QObject::connect(this->channelsRefreshTimer, &QTimer::timeout, this,
                      &ChannelList::refreshChannels);
     this->searchTimer->setSingleShot(true);
@@ -489,8 +528,31 @@ ChannelList::ChannelList(Source source, Window *window, WatchView *watchView, QW
 
     this->signalHolder_.managedConnect(
         getApp()->getAccounts()->twitch.currentUserChanged, [this] {
-            this->load();
+            if (this->source != Source::YouTube)
+            {
+                this->load();
+            }
         });
+    if (source == Source::YouTube)
+    {
+        // Wait until the key was entered completely
+        this->searchTimer->setInterval(std::chrono::seconds(1));
+        getSettings()->youtubeApiKey.connect(
+            [this] {
+                this->searchTimer->start();
+                this->updateList();
+            },
+            this->signalHolder_, false);
+        getSettings()->youtubeChannels.connect(
+            [this] {
+                if (!this->isSearchingYouTube())
+                {
+                    this->refreshChannels();
+                    this->searchTimer->start();
+                }
+            },
+            this->signalHolder_, false);
+    }
     if (source == Source::Watchlist)
     {
         getSettings()->watchlist.connect(
@@ -508,6 +570,7 @@ ChannelList::ChannelList(Source source, Window *window, WatchView *watchView, QW
             this->refreshTimer->start(std::chrono::minutes(1));
             break;
         case Source::Discover:
+        case Source::YouTube:
             this->refreshTimer->start(std::chrono::minutes(5));
             break;
         case Source::Search:
@@ -536,7 +599,26 @@ void ChannelList::updateFonts()
 
     const auto makeFont = [this](const auto &family, int size, int weight) {
         QFont result(family.getValue(), -1, weight);
-        result.setPointSizeF(std::max(size, 1) * double(this->scale()));
+        // Text is blurry if its size isn't a whole number of pixels
+        result.setPixelSize(std::max(
+            qRound(size * double(this->scale()) * this->logicalDpiY() / 72.0),
+            1));
+        switch (getSettings()->listTextRendering)
+        {
+            case 1:
+                result.setHintingPreference(QFont::PreferFullHinting);
+                break;
+            case 2:
+                result.setHintingPreference(QFont::PreferNoHinting);
+                break;
+            case 3:
+                // Colored edges look wrong if the monitor's subpixels are
+                // arranged differently
+                result.setStyleStrategy(QFont::NoSubpixelAntialias);
+                break;
+            default:
+                break;
+        }
         return result;
     };
     auto *settings = getSettings();
@@ -599,6 +681,17 @@ void ChannelList::setQuery(const QString &query)
         return;
     }
 
+    if (this->isSearchingYouTube())
+    {
+        // Keep the results until a new search is started
+        if (this->query.isEmpty())
+        {
+            this->youtubeSearch.clear();
+            this->load();
+        }
+        return;
+    }
+
     this->ui.proxyModel->setQuery(this->query);
     this->updateStatus();
 }
@@ -611,6 +704,7 @@ bool ChannelList::showsOffline() const
             return this->ui.showOffline->isChecked();
         case Source::Watchlist:
         case Source::Search:
+        case Source::YouTube:
             return true;
         case Source::Discover:
             return false;
@@ -650,6 +744,27 @@ void ChannelList::load()
 
 void ChannelList::refreshChannels()
 {
+    if (this->source == Source::YouTube)
+    {
+        this->channels.clear();
+        if (!this->isSearchingYouTube())
+        {
+            for (const auto &entry : youtube::saved())
+            {
+                this->channels.emplace(entry.id,
+                                       entry.name.isEmpty()
+                                           ? youtube::fallbackName(entry.id)
+                                           : entry.name);
+            }
+            // Removed channels
+            std::erase_if(this->streams, [this](const auto &entry) {
+                return !this->channels.contains(entry.first);
+            });
+        }
+        this->updateList();
+        return;
+    }
+
     const auto account = getApp()->getAccounts()->twitch.getCurrent();
     if (account->isAnon())
     {
@@ -671,12 +786,19 @@ void ChannelList::refreshChannels()
             this->updateList();
             break;
         case Source::Search:
+        case Source::YouTube:
             break;
     }
 }
 
 void ChannelList::refreshStreams()
 {
+    if (this->source == Source::YouTube)
+    {
+        this->loadYouTube();
+        return;
+    }
+
     const auto account = getApp()->getAccounts()->twitch.getCurrent();
     if (account->isAnon())
     {
@@ -694,6 +816,8 @@ void ChannelList::refreshStreams()
             break;
         case Source::Search:
             this->loadSearch();
+            break;
+        case Source::YouTube:
             break;
     }
 }
@@ -766,6 +890,8 @@ void ChannelList::loadFollowedStreams(const QString &userID)
                 this->loadDiscover();
                 return;
             }
+            AlertCenter::instance().updateLive(
+                allStreams(this->pendingStreams));
             this->loadingStreams = false;
             this->streams.swap(this->pendingStreams);
             this->updateList();
@@ -957,6 +1083,11 @@ void ChannelList::finishRequest(const std::vector<HelixStream> &streams,
         return;
     }
 
+    if (this->source == Source::Watchlist)
+    {
+        AlertCenter::instance().updateLive(allStreams(this->pendingStreams));
+    }
+
     this->loadingStreams = false;
     // Keep showing the previous streams if everything failed
     if (this->streamsError.isEmpty() || !this->pendingStreams.empty())
@@ -964,6 +1095,203 @@ void ChannelList::finishRequest(const std::vector<HelixStream> &streams,
         this->streams.swap(this->pendingStreams);
     }
     this->updateList();
+    this->loadYouTubeAvatars();
+}
+
+bool ChannelList::isSearchingYouTube() const
+{
+    return !this->youtubeSearch.isEmpty();
+}
+
+bool ChannelList::mayBeLive() const
+{
+    return this->source == Source::YouTube && !youtube::hasApiKey();
+}
+
+QString ChannelList::watchTarget(const QString &channelLogin) const
+{
+    const auto it = this->streams.find(channelLogin);
+    if (this->source == Source::YouTube && it != this->streams.end())
+    {
+        return youtube::fromVideoID(it->second.id);
+    }
+    return channelLogin;
+}
+
+void ChannelList::searchYouTube()
+{
+    if (this->query.isEmpty() || !youtube::hasApiKey() ||
+        this->query == this->youtubeSearch)
+    {
+        return;
+    }
+    this->youtubeSearch = this->query;
+    this->ui.proxyModel->setQuery({});
+    this->load();
+}
+
+void ChannelList::openYouTube(const QString &id)
+{
+    const auto entries = youtube::saved();
+    if (!std::ranges::contains(entries, id, &youtube::Saved::id))
+    {
+        youtube::save(id, {});
+        youtube::fetchTitle(
+            id, this, [id](const QString &title, const QString &channelName) {
+                youtube::save(id, channelName + " - " + title);
+            });
+    }
+
+    if (!youtube::videoID(id).isEmpty() || !youtube::hasApiKey())
+    {
+        this->watchChannel(id);
+        return;
+    }
+
+    // Opening the video instead of the channel allows showing its chat
+    youtube::fetchLiveOfChannel(
+        id, this,
+        [this, id](const auto &videos) {
+            this->watchChannel(
+                videos.empty() ? id : youtube::fromVideoID(videos.front().id));
+        },
+        [this, id](const QString & /*error*/) {
+            this->watchChannel(id);
+        });
+}
+
+void ChannelList::loadYouTube()
+{
+    const auto id = ++this->requestID;
+    this->streamsError.clear();
+    this->pendingStreams.clear();
+    this->loadingStreams = false;
+    if (!youtube::hasApiKey())
+    {
+        this->streams.clear();
+        this->updateList();
+        return;
+    }
+
+    const auto onError = [this, id](const QString &error) {
+        if (this->requestID == id)
+        {
+            this->finishRequest({}, error);
+        }
+    };
+
+    if (this->isSearchingYouTube())
+    {
+        this->loadingStreams = true;
+        this->pendingRequests = 1;
+        this->updateStatus();
+        youtube::searchLive(
+            this->youtubeSearch, this,
+            [this, id](const auto &videos) {
+                if (this->requestID != id)
+                {
+                    return;
+                }
+                std::vector<HelixStream> streams;
+                for (const auto &video : videos)
+                {
+                    streams.push_back(
+                        fromYouTube(video, youtube::fromVideoID(video.id)));
+                }
+                this->finishRequest(streams, {});
+            },
+            onError);
+        return;
+    }
+
+    QStringList videoIDs;
+    QStringList channelIDs;
+    for (const auto &entry : youtube::saved())
+    {
+        const auto video = youtube::videoID(entry.id);
+        if (video.isEmpty())
+        {
+            channelIDs.append(entry.id);
+        }
+        else
+        {
+            videoIDs.append(video);
+        }
+    }
+    this->pendingRequests =
+        int(channelIDs.size()) + (videoIDs.isEmpty() ? 0 : 1);
+    if (this->pendingRequests == 0)
+    {
+        this->streams.clear();
+        this->updateList();
+        return;
+    }
+
+    this->loadingStreams = true;
+    if (!videoIDs.isEmpty())
+    {
+        youtube::fetchVideos(
+            videoIDs, this,
+            [this, id](const auto &videos) {
+                if (this->requestID != id)
+                {
+                    return;
+                }
+                std::vector<HelixStream> streams;
+                for (const auto &video : videos)
+                {
+                    if (video.isLive)
+                    {
+                        streams.push_back(
+                            fromYouTube(video, youtube::fromVideoID(video.id)));
+                    }
+                }
+                this->finishRequest(streams, {});
+            },
+            onError);
+    }
+    for (const auto &channel : channelIDs)
+    {
+        youtube::fetchLiveOfChannel(
+            channel, this,
+            [this, id, channel](const auto &videos) {
+                if (this->requestID != id)
+                {
+                    return;
+                }
+                std::vector<HelixStream> streams;
+                if (!videos.empty())
+                {
+                    streams.push_back(fromYouTube(videos.front(), channel));
+                }
+                this->finishRequest(streams, {});
+            },
+            onError);
+    }
+}
+
+void ChannelList::loadYouTubeAvatars()
+{
+    if (this->source != Source::YouTube)
+    {
+        return;
+    }
+
+    QStringList missing;
+    for (const auto &[login, stream] : this->streams)
+    {
+        if (!missing.contains(stream.userId) &&
+            AvatarLoader::instance()
+                .get(YOUTUBE_CHANNEL + stream.userId)
+                .isNull())
+        {
+            missing.append(stream.userId);
+        }
+    }
+    youtube::fetchAvatars(
+        missing, this, [](const QString &channelID, const QString &url) {
+            AvatarLoader::instance().load(YOUTUBE_CHANNEL + channelID, url);
+        });
 }
 
 void ChannelList::updateList()
@@ -1035,10 +1363,14 @@ void ChannelList::updateList()
         QString tooltip;
         if (stream != nullptr)
         {
-            tooltip = QStringLiteral("%1<br>%2, live for %3")
-                          .arg(stream->title.toHtmlEscaped(),
-                               stream->gameName.toHtmlEscaped(),
-                               columns[int(Column::Uptime)]);
+            tooltip = this->source == Source::YouTube
+                          ? QStringLiteral("%1<br>Live for %2")
+                                .arg(stream->title.toHtmlEscaped(),
+                                     columns[int(Column::Uptime)])
+                          : QStringLiteral("%1<br>%2, live for %3")
+                                .arg(stream->title.toHtmlEscaped(),
+                                     stream->gameName.toHtmlEscaped(),
+                                     columns[int(Column::Uptime)]);
         }
 
         const auto existing = existingRows.find(entry.id);
@@ -1064,7 +1396,7 @@ void ChannelList::updateList()
             item->setText(columns[column]);
             item->setData(sortValues[column], SORT_ROLE);
             item->setToolTip(tooltip);
-            if (stream == nullptr)
+            if (stream == nullptr && !this->mayBeLive())
             {
                 item->setForeground(
                     this->palette().color(QPalette::Disabled, QPalette::Text));
@@ -1080,7 +1412,10 @@ void ChannelList::updateList()
         // Don't load hundreds of avatars that aren't shown
         if (stream != nullptr || this->showsOffline())
         {
-            auto avatar = AvatarLoader::instance().get(entry.id);
+            auto avatar = AvatarLoader::instance().get(
+                this->source == Source::YouTube && stream != nullptr
+                    ? YOUTUBE_CHANNEL + stream->userId
+                    : entry.id);
             if (avatar.isNull())
             {
                 // Align the name with other channels
@@ -1089,10 +1424,17 @@ void ChannelList::updateList()
             }
             first->setIcon(avatar);
         }
-        first->setData(stream != nullptr, LIVE_ROLE);
-        first->setData(
-            stream == nullptr ? QString("Offline") : stream->gameName,
-            SECONDARY_ROLE);
+        first->setData(stream != nullptr || this->mayBeLive(), LIVE_ROLE);
+        QString secondary;
+        if (stream != nullptr)
+        {
+            secondary = stream->gameName;
+        }
+        else
+        {
+            secondary = this->mayBeLive() ? "Click to watch" : "Offline";
+        }
+        first->setData(secondary, SECONDARY_ROLE);
         this->ui.model->item(row, int(Column::Viewers))
             ->setData(columns[int(Column::Uptime)], SECONDARY_ROLE);
     }
@@ -1112,6 +1454,15 @@ void ChannelList::updateList()
 
 void ChannelList::updateAvatar(const QString &login, const QPixmap &avatar)
 {
+    if (this->source == Source::YouTube)
+    {
+        if (youtube::isYouTube(login))
+        {
+            this->updateList();
+        }
+        return;
+    }
+
     for (int row = 0; row < this->ui.model->rowCount(); ++row)
     {
         auto *item = this->ui.model->item(row, int(Column::Channel));
@@ -1128,7 +1479,7 @@ void ChannelList::updateStatus()
     const auto account = getApp()->getAccounts()->twitch.getCurrent();
     QString status;
 
-    if (account->isAnon())
+    if (this->source != Source::YouTube && account->isAnon())
     {
         status = "Log in to Twitch to see channels.";
     }
@@ -1145,8 +1496,32 @@ void ChannelList::updateStatus()
         if (this->loadingStreams ||
             (this->showsOffline() && this->loadingChannels))
         {
-            status = this->source == Source::Search ? "Searching..."
-                                                    : "Loading channels...";
+            status =
+                this->source == Source::Search || this->isSearchingYouTube()
+                    ? "Searching..."
+                    : "Loading channels...";
+        }
+        else if (this->isSearchingYouTube())
+        {
+            status = "No live streams found.";
+        }
+        else if (this->source == Source::YouTube && !this->query.isEmpty())
+        {
+            if (!youtube::parse(this->query).isEmpty())
+            {
+                status = "Press Enter to open this link.";
+            }
+            else if (youtube::hasApiKey())
+            {
+                status = "Press Enter to search live streams on YouTube.";
+            }
+            else
+            {
+                status =
+                    "Searching YouTube needs a free API key. Add it in "
+                    "Settings > External tools > YouTube. Links work without "
+                    "one.";
+            }
         }
         else if (!this->query.isEmpty())
         {
@@ -1168,6 +1543,11 @@ void ChannelList::updateStatus()
                     break;
                 case Source::Discover:
                     status = "Nothing found.";
+                    break;
+                case Source::YouTube:
+                    status =
+                        "Paste a link to a live stream or channel in the box "
+                        "above and press Enter.";
                     break;
                 case Source::Search:
                     break;
@@ -1249,7 +1629,7 @@ void ChannelList::watchChannel(const QString &channelLogin)
 
     if (this->watchView != nullptr)
     {
-        this->watchView->watch(channelLogin);
+        this->watchView->watch(this->watchTarget(channelLogin));
         return;
     }
 
@@ -1279,12 +1659,75 @@ QString ChannelList::selectedChannel() const
         .toString();
 }
 
+void ChannelList::showYouTubeMenu(QPoint position, const QString &id)
+{
+    const auto target = this->watchTarget(id);
+    const auto url = youtube::url(target);
+    auto *menu = new QMenu(this);
+    menu->setAttribute(Qt::WA_DeleteOnClose);
+
+    menu->addAction("&Watch", this, [this, id] {
+        this->watchChannel(id);
+    });
+    if (this->watchView != nullptr)
+    {
+        menu->addAction("Add as s&econd stream", this, [this, target] {
+            this->watchView->watchSecond(target);
+        });
+        menu->addAction("Watch in new w&indow", this, [this, target] {
+            StreamWindow::open(this->window, target);
+        });
+    }
+    menu->addSeparator();
+
+    const auto entries = youtube::saved();
+    const auto isSaved = [&](const QString &key) {
+        return std::ranges::contains(entries, key, &youtube::Saved::id);
+    };
+    const auto stream = this->streams.find(id);
+    if (stream != this->streams.end() &&
+        youtube::videoID(id) == stream->second.id)
+    {
+        // Videos are only useful until they end
+        const auto channel = YOUTUBE_CHANNEL + stream->second.userId;
+        if (!isSaved(channel))
+        {
+            menu->addAction("&Save channel to this list", this,
+                            [channel, name = stream->second.userName] {
+                                youtube::save(channel, name);
+                            });
+        }
+    }
+    if (isSaved(id))
+    {
+        menu->addAction("&Remove from this list", this, [id] {
+            youtube::remove(id);
+        });
+    }
+    menu->addSeparator();
+
+    menu->addAction("&Open in browser", this, [url] {
+        QDesktopServices::openUrl(QUrl(url));
+    });
+    menu->addAction("&Copy link", this, [url] {
+        crossPlatformCopy(url);
+    });
+
+    menu->popup(this->ui.list->viewport()->mapToGlobal(position));
+}
+
 void ChannelList::showContextMenu(QPoint position)
 {
     this->ui.list->setCurrentIndex(this->ui.list->indexAt(position));
     const auto channel = this->selectedChannel();
     if (channel.isEmpty())
     {
+        return;
+    }
+
+    if (youtube::isYouTube(channel))
+    {
+        this->showYouTubeMenu(position, channel);
         return;
     }
 

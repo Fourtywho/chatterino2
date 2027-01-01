@@ -7,6 +7,7 @@
 #include "common/ChatterinoSetting.hpp"
 
 #include <pajlada/signals/signalholder.hpp>
+#include <QCheckBox>
 #include <QLabel>
 #include <QWidget>
 
@@ -15,7 +16,7 @@ namespace chatterino {
 class FontSettingDialog;
 
 /// FontSettingWidget includes a label showing the current font and its size, with a button
-/// that opens a FontSettingDialog
+/// that opens a FontSettingDialog and a checkbox to make the font bold
 class FontSettingWidget : public QWidget
 {
 public:
@@ -34,6 +35,7 @@ private:
     IntSetting &weightSetting;
 
     QLabel *currentLabel;
+    QCheckBox *bold;
     pajlada::Signals::SignalHolder signalHolder;
 };
 
