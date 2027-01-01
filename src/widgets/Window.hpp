@@ -20,8 +20,8 @@ class UpdateDialog;
 class SplitNotebook;
 class Channel;
 class SvgButton;
-class FollowedChannelsList;
-class StreamPane;
+class StreamSidebar;
+class WatchView;
 
 /**
  * @exposeenum c2.WindowType
@@ -38,9 +38,10 @@ public:
     WindowType getType();
     SplitNotebook &getNotebook();
     void showFollowedChannels();
-    /// Plays the channel in the docked stream pane.
-    /// @returns false if this window doesn't have a stream pane.
-    bool playInStreamPane(const QString &channelLogin);
+    /// Returns nullptr if this window doesn't use the watch layout
+    WatchView *getWatchView() const;
+    /// Makes sure the notebook is visible if this window uses the watch layout
+    void showTabs();
 
     void setPopupID(size_t id);
     std::optional<size_t> popupID() const;
@@ -67,8 +68,8 @@ private:
     SplitNotebook *notebook_;
     // These only exist in the main window if the watch layout is enabled
     QSplitter *watchSplitter_ = nullptr;
-    FollowedChannelsList *followedChannels_ = nullptr;
-    StreamPane *streamPane_ = nullptr;
+    StreamSidebar *sidebar_ = nullptr;
+    WatchView *watchView_ = nullptr;
     LabelButton *userLabel_ = nullptr;
     std::shared_ptr<UpdateDialog> updateDialogHandle_;
 

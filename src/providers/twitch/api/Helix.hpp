@@ -524,6 +524,21 @@ struct HelixFollowedChannel {
     }
 };
 
+struct HelixSearchChannel {
+    QString id;
+    QString login;
+    QString displayName;
+    bool isLive;
+
+    explicit HelixSearchChannel(const QJsonObject &jsonObject)
+        : id(jsonObject["id"].toString())
+        , login(jsonObject["broadcaster_login"].toString())
+        , displayName(jsonObject["display_name"].toString())
+        , isLive(jsonObject["is_live"].toBool())
+    {
+    }
+};
+
 struct HelixSendMessageArgs {
     QString broadcasterID;
     QString senderID;
@@ -1171,6 +1186,24 @@ public:
         const FailureCallback<QString> &failureCallback,
         CancellationToken &&token) = 0;
 
+    /// https://dev.twitch.tv/docs/api/reference/#search-channels
+    /// (non paginated)
+    virtual void searchChannels(
+        QString searchQuery, const QObject *caller,
+        ResultCallback<std::vector<HelixSearchChannel>> successCallback,
+        FailureCallback<QString> failureCallback) = 0;
+
+    /// Get the streams with the most viewers
+    ///
+    /// @param gameID Only return streams in this category unless empty
+    /// @param language ISO 639-1 language code of the streams unless empty
+    /// https://dev.twitch.tv/docs/api/reference/#get-streams
+    /// (non paginated)
+    virtual void getTopStreams(
+        QString gameID, QString language, int first, const QObject *caller,
+        ResultCallback<std::vector<HelixStream>> successCallback,
+        FailureCallback<QString> failureCallback) = 0;
+
     /// https://dev.twitch.tv/docs/api/reference#create-poll
     virtual void createPoll(QString broadcasterID, QString title,
                             QStringList choices, std::chrono::seconds duration,
@@ -1630,6 +1663,18 @@ public:
             &pageCallback,
         const FailureCallback<QString> &failureCallback,
         CancellationToken &&token) final;
+
+    /// https://dev.twitch.tv/docs/api/reference/#search-channels
+    void searchChannels(
+        QString searchQuery, const QObject *caller,
+        ResultCallback<std::vector<HelixSearchChannel>> successCallback,
+        FailureCallback<QString> failureCallback) final;
+
+    /// https://dev.twitch.tv/docs/api/reference/#get-streams
+    void getTopStreams(QString gameID, QString language, int first,
+                       const QObject *caller,
+                       ResultCallback<std::vector<HelixStream>> successCallback,
+                       FailureCallback<QString> failureCallback) final;
 
     /// https://dev.twitch.tv/docs/api/reference#create-poll
     void createPoll(QString broadcasterID, QString title, QStringList choices,

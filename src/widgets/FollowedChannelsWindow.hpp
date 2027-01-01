@@ -8,7 +8,7 @@
 
 namespace chatterino {
 
-class FollowedChannelsList;
+class ChannelList;
 class Window;
 
 class FollowedChannelsWindow : public BasePopup
@@ -21,7 +21,7 @@ public:
 private:
     void addShortcuts() override;
 
-    FollowedChannelsList *list;
+    ChannelList *list;
 };
 
 }  // namespace chatterino

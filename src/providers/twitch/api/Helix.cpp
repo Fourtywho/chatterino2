@@ -3412,6 +3412,72 @@ void Helix::getFollowedStreams(
         std::move(token));
 }
 
+void Helix::searchChannels(
+    QString searchQuery, const QObject *caller,
+    ResultCallback<std::vector<HelixSearchChannel>> successCallback,
+    FailureCallback<QString> failureCallback)
+{
+    this->makeGet(u"search/channels"_s,
+                  {
+                      // The query isn't encoded by QUrlQuery
+                      {u"query"_s, QString::fromLatin1(
+                                       QUrl::toPercentEncoding(searchQuery))},
+                      {u"first"_s, u"50"_s},
+                  })
+        .caller(caller)
+        .onSuccess([successCallback](const auto &result) {
+            const auto data = result.parseJson()["data"_L1].toArray();
+            std::vector<HelixSearchChannel> items;
+            items.reserve(data.size());
+            for (const auto item : data)
+            {
+                items.emplace_back(item.toObject());
+            }
+            successCallback(items);
+        })
+        .onError([failureCallback](const auto &result) {
+            const auto message =
+                result.parseJson().value("message"_L1).toString();
+            failureCallback(message.isEmpty() ? result.formatError() : message);
+        })
+        .execute();
+}
+
+void Helix::getTopStreams(
+    QString gameID, QString language, int first, const QObject *caller,
+    ResultCallback<std::vector<HelixStream>> successCallback,
+    FailureCallback<QString> failureCallback)
+{
+    QUrlQuery query{{u"first"_s, QString::number(first)}};
+    if (!gameID.isEmpty())
+    {
+        query.addQueryItem(u"game_id"_s, gameID);
+    }
+    if (!language.isEmpty())
+    {
+        query.addQueryItem(u"language"_s, language);
+    }
+
+    this->makeGet(u"streams"_s, query)
+        .caller(caller)
+        .onSuccess([successCallback](const auto &result) {
+            const auto data = result.parseJson()["data"_L1].toArray();
+            std::vector<HelixStream> items;
+            items.reserve(data.size());
+            for (const auto item : data)
+            {
+                items.emplace_back(item.toObject());
+            }
+            successCallback(items);
+        })
+        .onError([failureCallback](const auto &result) {
+            const auto message =
+                result.parseJson().value("message"_L1).toString();
+            failureCallback(message.isEmpty() ? result.formatError() : message);
+        })
+        .execute();
+}
+
 void Helix::createPoll(QString broadcasterID, QString title,
                        QStringList choices, const std::chrono::seconds duration,
                        const int pointsPerVote,

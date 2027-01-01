@@ -6,7 +6,7 @@
 
 #include "Application.hpp"
 #include "controllers/hotkeys/HotkeyController.hpp"
-#include "widgets/FollowedChannelsList.hpp"
+#include "widgets/ChannelList.hpp"
 #include "widgets/Window.hpp"
 
 #include <QVBoxLayout>
@@ -18,7 +18,7 @@ FollowedChannelsWindow::FollowedChannelsWindow(Window *parent)
           {BaseWindow::EnableCustomFrame, BaseWindow::DisableLayoutSave,
            BaseWindow::ClearBuffersOnDpiChange, BaseWindow::BoundsCheckOnShow},
           parent)
-    , list(new FollowedChannelsList(parent, this, false))
+    , list(new ChannelList(ChannelList::Source::Following, parent, this, false))
 {
     this->setAttribute(Qt::WA_DeleteOnClose);
     this->setWindowTitle("Followed Channels");

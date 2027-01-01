@@ -8,14 +8,15 @@
 
 #include <QPointer>
 
+class QComboBox;
 class QJsonArray;
 class QLabel;
 class QLocalSocket;
 class QProcess;
-class QPushButton;
 class QSlider;
 class QStackedLayout;
 class QTimer;
+class QToolButton;
 
 namespace chatterino {
 
@@ -38,10 +39,32 @@ public:
     void play(const QString &channelLogin);
     void stop();
 
-    Q_SIGNAL void toggleListRequested();
+    /// The last played channel
+    QString channel() const;
+    bool isPlaying() const;
+
+    bool isMuted() const;
+    void setMuted(bool muted);
+
+    struct Buttons {
+        /// Buttons to toggle parts of the window
+        bool window;
+        bool close;
+    };
+    void setButtons(Buttons buttons);
+
+    /// The user unmuted this stream
+    Q_SIGNAL void unmuted();
+    Q_SIGNAL void closeRequested();
+    Q_SIGNAL void toggleSidebarRequested();
+    Q_SIGNAL void toggleTabsRequested();
     Q_SIGNAL void toggleChatRequested();
 
 private:
+    void themeChangedEvent() override;
+    void updateMuted();
+    /// Reads the available and opened quality from Streamlink's log
+    void updateQualities();
     /// Ends both processes without showing a message
     void stopProcesses();
     void showMessage(const QString &message);
@@ -50,6 +73,9 @@ private:
 
     QString channel_;
     QString ipcName_;
+    /// Quality selected by the user. Empty to use the one from the settings.
+    QString quality_;
+    bool muted_ = false;
     /// End of Streamlink's log for the current stream
     QString log_;
 
@@ -63,9 +89,13 @@ private:
         QWidget *video;
         QLabel *message;
         QLabel *title;
-        QPushButton *reload;
-        QPushButton *stop;
-        QPushButton *mute;
+        QComboBox *quality;
+        QToolButton *list;
+        QToolButton *tabs;
+        QToolButton *close;
+        QToolButton *reload;
+        QToolButton *stop;
+        QToolButton *mute;
         QSlider *volume;
     } ui_{};
 };

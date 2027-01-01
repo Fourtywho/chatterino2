@@ -39,6 +39,10 @@ QString getStreamlinkPath();
 
 /// Streamlink arguments that open the channel with the preferred quality and the
 /// user's additional options. "Choose" is treated as "Source".
-QStringList getStreamlinkArguments(const QString &channelLogin);
+///
+/// @param quality Overrides the preferred quality unless empty. If a stream
+///                doesn't have it, the next lower resolution is used.
+QStringList getStreamlinkArguments(const QString &channelLogin,
+                                   const QString &quality);
 
 }  // namespace chatterino

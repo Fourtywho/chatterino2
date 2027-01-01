@@ -30,14 +30,14 @@
 #include "widgets/dialogs/switcher/QuickSwitcherPopup.hpp"
 #include "widgets/dialogs/UpdateDialog.hpp"
 #include "widgets/dialogs/WelcomeDialog.hpp"
-#include "widgets/FollowedChannelsList.hpp"
 #include "widgets/FollowedChannelsWindow.hpp"
 #include "widgets/helper/NotebookTab.hpp"
 #include "widgets/Notebook.hpp"
 #include "widgets/splits/ClosedSplits.hpp"
 #include "widgets/splits/Split.hpp"
 #include "widgets/splits/SplitContainer.hpp"
-#include "widgets/StreamPane.hpp"
+#include "widgets/StreamSidebar.hpp"
+#include "widgets/WatchView.hpp"
 
 #ifndef NDEBUG
 #    include "providers/twitch/PubSubManager.hpp"
@@ -56,6 +56,8 @@
 #include <QSplitter>
 #include <QStandardItemModel>
 #include <QVBoxLayout>
+
+#include <algorithm>
 
 namespace chatterino {
 
@@ -128,22 +130,32 @@ SplitNotebook &Window::getNotebook()
     return *this->notebook_;
 }
 
-bool Window::playInStreamPane(const QString &channelLogin)
+WatchView *Window::getWatchView() const
 {
-    if (this->streamPane_ == nullptr)
+    return this->watchView_;
+}
+
+void Window::showTabs()
+{
+    if (this->watchView_ != nullptr && this->notebook_->isHidden())
     {
-        return false;
+        auto sizes = this->watchSplitter_->sizes();
+        this->notebook_->show();
+        // Take the space from the streams
+        const int width = getSettings()->watchLayoutTabsWidth;
+        sizes[1] = std::max(sizes[1] - width, 1);
+        sizes[2] = width;
+        this->watchSplitter_->setSizes(sizes);
+        getSettings()->watchLayoutShowTabs = true;
     }
-    this->streamPane_->play(channelLogin);
-    return true;
 }
 
 void Window::showFollowedChannels()
 {
-    if (this->followedChannels_ != nullptr)
+    if (this->sidebar_ != nullptr)
     {
-        this->followedChannels_->show();
-        this->followedChannels_->focusSearch();
+        this->sidebar_->show();
+        this->sidebar_->focusSearch();
         return;
     }
 
@@ -243,33 +255,43 @@ void Window::addLayout()
     {
         this->watchSplitter_ = new QSplitter(Qt::Horizontal, this);
         this->watchSplitter_->setChildrenCollapsible(false);
-        this->followedChannels_ =
-            new FollowedChannelsList(this, this->watchSplitter_, true);
-        this->streamPane_ = new StreamPane(this->watchSplitter_);
-        this->watchSplitter_->addWidget(this->followedChannels_);
-        this->watchSplitter_->addWidget(this->streamPane_);
+        this->sidebar_ = new StreamSidebar(this, this->watchSplitter_);
+        this->watchView_ = new WatchView(this->watchSplitter_);
+        this->watchSplitter_->addWidget(this->sidebar_);
+        this->watchSplitter_->addWidget(this->watchView_);
         this->watchSplitter_->addWidget(this->notebook_);
-        // The player gets all extra space
+        // The streams get all extra space
         this->watchSplitter_->setStretchFactor(0, 0);
         this->watchSplitter_->setStretchFactor(1, 1);
         this->watchSplitter_->setStretchFactor(2, 0);
-        this->watchSplitter_->setSizes({220, 640, 340});
+        this->watchSplitter_->setSizes({240, 960, 340});
         this->watchSplitter_->restoreState(QByteArray::fromBase64(
             getSettings()->watchLayoutSplitter.getValue().toLatin1()));
+        this->notebook_->setVisible(getSettings()->watchLayoutShowTabs);
         QObject::connect(
             this->watchSplitter_, &QSplitter::splitterMoved, this, [this] {
+                if (!this->notebook_->isHidden())
+                {
+                    getSettings()->watchLayoutTabsWidth =
+                        this->watchSplitter_->sizes().at(2);
+                }
                 getSettings()->watchLayoutSplitter = QString::fromLatin1(
                     this->watchSplitter_->saveState().toBase64());
             });
-        QObject::connect(this->streamPane_, &StreamPane::toggleListRequested,
-                         this, [this] {
-                             this->followedChannels_->setVisible(
-                                 this->followedChannels_->isHidden());
-                         });
         QObject::connect(
-            this->streamPane_, &StreamPane::toggleChatRequested, this, [this] {
-                this->notebook_->setVisible(this->notebook_->isHidden());
+            this->watchView_, &WatchView::toggleSidebarRequested, this, [this] {
+                this->sidebar_->setVisible(this->sidebar_->isHidden());
             });
+        QObject::connect(this->watchView_, &WatchView::toggleTabsRequested,
+                         this, [this] {
+                             if (this->notebook_->isHidden())
+                             {
+                                 this->showTabs();
+                                 return;
+                             }
+                             this->notebook_->hide();
+                             getSettings()->watchLayoutShowTabs = false;
+                         });
         layout->addWidget(this->watchSplitter_);
     }
     else

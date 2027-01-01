@@ -692,10 +692,10 @@ set(SOURCE_FILES
         widgets/BaseWidget.hpp
         widgets/BaseWindow.cpp
         widgets/BaseWindow.hpp
+        widgets/ChannelList.cpp
+        widgets/ChannelList.hpp
         widgets/ChatterListWidget.cpp
         widgets/ChatterListWidget.hpp
-        widgets/FollowedChannelsList.cpp
-        widgets/FollowedChannelsList.hpp
         widgets/FollowedChannelsWindow.cpp
         widgets/FollowedChannelsWindow.hpp
         widgets/DraggablePopup.cpp
@@ -716,10 +716,14 @@ set(SOURCE_FILES
         widgets/Scrollbar.hpp
         widgets/StreamPane.cpp
         widgets/StreamPane.hpp
+        widgets/StreamSidebar.cpp
+        widgets/StreamSidebar.hpp
         widgets/TooltipEntryWidget.cpp
         widgets/TooltipEntryWidget.hpp
         widgets/TooltipWidget.cpp
         widgets/TooltipWidget.hpp
+        widgets/WatchView.cpp
+        widgets/WatchView.hpp
         widgets/Window.cpp
         widgets/Window.hpp
 

@@ -682,7 +682,13 @@ public:
 
     /// Followed channels and a stream player docked in the main window
     BoolSetting watchLayout = {"/misc/watchLayout/enabled", true};
-    QStringSetting watchLayoutSplitter = {"/misc/watchLayout/splitter", ""};
+    QStringSetting watchLayoutSplitter = {"/misc/watchLayout/mainSplitter", ""};
+    IntSetting watchLayoutChatWidth = {"/misc/watchLayout/chatWidth", 340};
+    IntSetting watchLayoutTabsWidth = {"/misc/watchLayout/tabsWidth", 340};
+    /// Show the regular tabs next to the watched streams
+    BoolSetting watchLayoutShowTabs = {"/misc/watchLayout/showTabs", false};
+    /// Comma separated logins
+    QStringSetting watchlist = {"/misc/watchLayout/watchlist", ""};
     IntSetting streamPaneVolume = {"/misc/watchLayout/volume", 70};
     QStringSetting mpvPath = {"/external/mpv/path", ""};
 

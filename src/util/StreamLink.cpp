@@ -19,6 +19,7 @@
 #include <QErrorMessage>
 #include <QFileInfo>
 #include <QProcess>
+#include <QRegularExpression>
 #include <QStringBuilder>
 
 #include <functional>
@@ -88,6 +89,35 @@ QProcess *createStreamlinkProcess()
     return p;
 }
 
+/// Creates a list of qualities for Streamlink to try in order, e.g. "720p60" ->
+/// "720p60,720p30,720p,540p60,...,best"
+QString withFallbacks(const QString &quality)
+{
+    static const QRegularExpression regex("^(\\d+)p");
+    const auto match = regex.match(quality);
+    if (!match.hasMatch())
+    {
+        return quality + ",best";
+    }
+
+    const auto maxHeight = match.capturedView(1).toInt();
+    QStringList qualities{quality};
+    for (const int height : {1440, 1080, 936, 900, 720, 540, 480, 360, 160})
+    {
+        if (height > maxHeight)
+        {
+            continue;
+        }
+        for (const auto *fps : {"p60", "p30", "p"})
+        {
+            qualities << QString::number(height) + fps;
+        }
+    }
+    qualities << "best";
+    qualities.removeDuplicates();
+    return qualities.join(',');
+}
+
 struct PreferredQuality {
     QString quality;
     QStringList args;
@@ -150,9 +180,15 @@ QString getStreamlinkPath()
     return STREAMLINK_BINARY_NAME.toString();
 }
 
-QStringList getStreamlinkArguments(const QString &channelLogin)
+QStringList getStreamlinkArguments(const QString &channelLogin,
+                                   const QString &qualityOverride)
 {
     auto [quality, args] = getPreferredQuality();
+    if (!qualityOverride.isEmpty())
+    {
+        quality = withFallbacks(qualityOverride);
+        args.clear();
+    }
     args << "twitch.tv/" + channelLogin << quality
          << QProcess::splitCommand(getSettings()->streamlinkOpts.getValue());
     return args;

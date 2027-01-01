@@ -2,7 +2,7 @@
 //
 // SPDX-License-Identifier: MIT
 
-#include "widgets/FollowedChannelsList.hpp"
+#include "widgets/ChannelList.hpp"
 
 #include "Application.hpp"
 #include "common/Common.hpp"
@@ -18,6 +18,7 @@
 #include "widgets/Notebook.hpp"
 #include "widgets/splits/Split.hpp"
 #include "widgets/splits/SplitContainer.hpp"
+#include "widgets/WatchView.hpp"
 #include "widgets/Window.hpp"
 
 #include <QAbstractItemView>
@@ -29,6 +30,7 @@
 #include <QHeaderView>
 #include <QLabel>
 #include <QLineEdit>
+#include <QLocale>
 #include <QMenu>
 #include <QPointer>
 #include <QSet>
@@ -46,15 +48,50 @@
 
 namespace chatterino {
 
+namespace watchlist {
+
+QStringList get()
+{
+    return getSettings()->watchlist.getValue().split(',', Qt::SkipEmptyParts);
+}
+
+void add(const QString &login)
+{
+    auto logins = get();
+    if (!logins.contains(login, Qt::CaseInsensitive))
+    {
+        logins.append(login.toLower());
+        getSettings()->watchlist = logins.join(',');
+    }
+}
+
+void remove(const QString &login)
+{
+    auto logins = get();
+    if (logins.removeAll(login.toLower()) > 0)
+    {
+        getSettings()->watchlist = logins.join(',');
+    }
+}
+
+}  // namespace watchlist
+
 namespace {
 
 constexpr auto CHANNEL_LOGIN_ROLE = Qt::UserRole;
 constexpr auto SORT_ROLE = Qt::UserRole + 1;
-constexpr auto CHANNEL_ID_ROLE = Qt::UserRole + 2;
-constexpr auto LIVE_ROLE = Qt::UserRole + 3;
+constexpr auto LIVE_ROLE = Qt::UserRole + 2;
 
 // Opening the same stream again within this time is ignored
 constexpr qint64 WATCH_DEBOUNCE_MS = 2000;
+
+constexpr std::chrono::milliseconds SEARCH_DELAY{400};
+
+// Limit by Twitch
+constexpr qsizetype MAX_LOGINS_PER_REQUEST = 100;
+
+constexpr size_t DISCOVER_CATEGORIES = 5;
+constexpr int DISCOVER_STREAMS_PER_CATEGORY = 20;
 
 enum class Column : std::uint8_t {
     Channel,
@@ -94,10 +131,10 @@ QString formatUptime(const QString &startedAt)
 
 }  // namespace
 
-class FollowedChannelsFilterModel final : public QSortFilterProxyModel
+class ChannelListFilterModel final : public QSortFilterProxyModel
 {
 public:
-    explicit FollowedChannelsFilterModel(QObject *parent)
+    explicit ChannelListFilterModel(QObject *parent)
         : QSortFilterProxyModel(parent)
     {
     }
@@ -180,8 +217,8 @@ private:
     bool showOffline{true};
 };
 
-FollowedChannelsList::FollowedChannelsList(Window *window, QWidget *parent,
-                                           bool compact)
+ChannelList::ChannelList(Source source, Window *window, QWidget *parent,
+                         bool compact)
     : BaseWidget(parent)
     , ui{
           .search = new QLineEdit(this),
@@ -190,17 +227,20 @@ FollowedChannelsList::FollowedChannelsList(Window *window, QWidget *parent,
           .openOnStartup = new QCheckBox("Open on startup", this),
           .status = new QLabel(this),
           .model = new QStandardItemModel(this),
-          .proxyModel = new FollowedChannelsFilterModel(this),
+          .proxyModel = new ChannelListFilterModel(this),
           .list = new QTableView(this),
       }
+    , source(source)
+    , compact(compact)
     , refreshTimer(new QTimer(this))
-    , followedChannelsRefreshTimer(new QTimer(this))
+    , channelsRefreshTimer(new QTimer(this))
+    , searchTimer(new QTimer(this))
     , window(window)
 {
     this->ui.search->setPlaceholderText("Search channels");
     this->ui.showOffline->setChecked(
         getSettings()->followedChannelsShowOffline);
-    this->ui.proxyModel->setShowOffline(this->ui.showOffline->isChecked());
+    this->ui.proxyModel->setShowOffline(this->showsOffline());
     this->ui.clickToWatch->setChecked(
         getSettings()->followedChannelsClickToWatch);
     this->ui.clickToWatch->setToolTip(
@@ -235,11 +275,23 @@ FollowedChannelsList::FollowedChannelsList(Window *window, QWidget *parent,
         this->ui.list->hideColumn(int(Column::Uptime));
         this->ui.list->hideColumn(int(Column::Category));
         this->ui.list->hideColumn(int(Column::Title));
-        // Startup is controlled by docking
+        // These are provided by the sidebar or don't make sense there
+        this->ui.search->hide();
+        this->ui.clickToWatch->hide();
         this->ui.openOnStartup->hide();
     }
 
+    if (source != Source::Following)
+    {
+        this->ui.showOffline->hide();
+    }
+    this->ui.status->setWordWrap(true);
+
     auto *layout = new QVBoxLayout(this);
+    if (compact)
+    {
+        layout->setContentsMargins(0, 4, 0, 0);
+    }
     layout->addWidget(this->ui.search);
     auto *options = new QBoxLayout(compact ? QBoxLayout::TopToBottom
                                            : QBoxLayout::LeftToRight);
@@ -255,10 +307,7 @@ FollowedChannelsList::FollowedChannelsList(Window *window, QWidget *parent,
     layout->addWidget(this->ui.list, 1);
 
     QObject::connect(this->ui.search, &QLineEdit::textChanged, this,
-                     [this](const QString &query) {
-                         this->ui.proxyModel->setQuery(query);
-                         this->updateStatus();
-                     });
+                     &ChannelList::setQuery);
     QObject::connect(this->ui.showOffline, &QCheckBox::toggled, this,
                      [this](bool showOffline) {
                          getSettings()->followedChannelsShowOffline =
@@ -278,8 +327,7 @@ FollowedChannelsList::FollowedChannelsList(Window *window, QWidget *parent,
         this->ui.list, &QAbstractItemView::clicked, this,
         [this](const QModelIndex &index) {
             const auto channel = index.siblingAtColumn(int(Column::Channel));
-            if (getSettings()->followedChannelsClickToWatch &&
-                channel.data(LIVE_ROLE).toBool())
+            if (this->clickToWatch() && channel.data(LIVE_ROLE).toBool())
             {
                 this->watchChannel(channel.data(CHANNEL_LOGIN_ROLE).toString());
             }
@@ -289,7 +337,7 @@ FollowedChannelsList::FollowedChannelsList(Window *window, QWidget *parent,
         [this](const QModelIndex &index) {
             const auto channel = index.siblingAtColumn(int(Column::Channel));
             const auto login = channel.data(CHANNEL_LOGIN_ROLE).toString();
-            if (!getSettings()->followedChannelsClickToWatch)
+            if (!this->clickToWatch())
             {
                 this->openChannelInNewTab(login);
             }
@@ -303,83 +351,187 @@ FollowedChannelsList::FollowedChannelsList(Window *window, QWidget *parent,
             }
         });
     QObject::connect(this->ui.list, &QTableView::customContextMenuRequested,
-                     this, &FollowedChannelsList::showContextMenu);
+                     this, &ChannelList::showContextMenu);
 
-    QObject::connect(this->refreshTimer, &QTimer::timeout, this, [this] {
-        const auto account = getApp()->getAccounts()->twitch.getCurrent();
-        if (!account->isAnon())
-        {
-            this->loadFollowedStreams(account->getUserId());
-        }
-    });
-    QObject::connect(
-        this->followedChannelsRefreshTimer, &QTimer::timeout, this, [this] {
-            const auto account = getApp()->getAccounts()->twitch.getCurrent();
-            if (!account->isAnon())
-            {
-                this->loadFollowedChannels(account->getUserId());
-            }
-        });
+    QObject::connect(this->refreshTimer, &QTimer::timeout, this,
+                     &ChannelList::refreshStreams);
+    QObject::connect(this->channelsRefreshTimer, &QTimer::timeout, this,
+                     &ChannelList::refreshChannels);
+    this->searchTimer->setSingleShot(true);
+    this->searchTimer->setInterval(SEARCH_DELAY);
+    QObject::connect(this->searchTimer, &QTimer::timeout, this,
+                     &ChannelList::refreshStreams);
 
     this->signalHolder_.managedConnect(
         getApp()->getAccounts()->twitch.currentUserChanged, [this] {
             this->load();
         });
+    if (source == Source::Watchlist)
+    {
+        getSettings()->watchlist.connect(
+            [this] {
+                this->refreshChannels();
+                this->refreshStreams();
+            },
+            this->signalHolder_, false);
+    }
 
-    this->refreshTimer->start(std::chrono::minutes(1));
-    this->followedChannelsRefreshTimer->start(std::chrono::minutes(5));
+    switch (source)
+    {
+        case Source::Following:
+        case Source::Watchlist:
+            this->refreshTimer->start(std::chrono::minutes(1));
+            break;
+        case Source::Discover:
+            this->refreshTimer->start(std::chrono::minutes(5));
+            break;
+        case Source::Search:
+            break;
+    }
+    if (source == Source::Following || source == Source::Discover)
+    {
+        this->channelsRefreshTimer->start(std::chrono::minutes(5));
+    }
 
     this->load();
 }
 
-void FollowedChannelsList::focusSearch()
+void ChannelList::focusSearch()
 {
     this->ui.search->setFocus();
     this->ui.search->selectAll();
 }
 
-void FollowedChannelsList::themeChangedEvent()
+void ChannelList::setQuery(const QString &query)
+{
+    this->query = query.trimmed();
+    if (this->source == Source::Search)
+    {
+        // Results for the previous query are outdated
+        ++this->requestID;
+        this->channels.clear();
+        this->streams.clear();
+        this->streamsError.clear();
+        this->loadingStreams = !this->query.isEmpty();
+        this->updateList();
+        if (this->query.isEmpty())
+        {
+            this->searchTimer->stop();
+        }
+        else
+        {
+            this->searchTimer->start();
+        }
+        return;
+    }
+
+    this->ui.proxyModel->setQuery(this->query);
+    this->updateStatus();
+}
+
+bool ChannelList::showsOffline() const
+{
+    switch (this->source)
+    {
+        case Source::Following:
+            return this->ui.showOffline->isChecked();
+        case Source::Watchlist:
+        case Source::Search:
+            return true;
+        case Source::Discover:
+            return false;
+    }
+    return false;
+}
+
+bool ChannelList::clickToWatch() const
+{
+    return this->compact || getSettings()->followedChannelsClickToWatch;
+}
+
+void ChannelList::themeChangedEvent()
 {
     BaseWidget::themeChangedEvent();
     this->updateList();
 }
 
-void FollowedChannelsList::load()
+void ChannelList::load()
 {
-    this->followedChannels.clear();
-    this->streams.clear();
-    this->ui.model->removeRows(0, this->ui.model->rowCount());
+    // Cancel pending requests
+    this->channelsToken = CancellationToken{};
+    this->streamsToken = CancellationToken{};
+    ++this->requestID;
 
+    this->channels.clear();
+    this->streams.clear();
+    this->channelsError.clear();
+    this->streamsError.clear();
+    this->loadingChannels = false;
+    this->loadingStreams = false;
+
+    this->refreshChannels();
+    this->refreshStreams();
+    this->updateList();
+}
+
+void ChannelList::refreshChannels()
+{
     const auto account = getApp()->getAccounts()->twitch.getCurrent();
     if (account->isAnon())
     {
-        // Cancel pending requests and clear loading/error state when logging out.
-        this->followedChannelsToken = CancellationToken{};
-        this->streamsToken = CancellationToken{};
-        this->followedChannelsError.clear();
-        this->streamsError.clear();
-        this->loadingFollowedChannels = false;
-        this->loadingStreams = false;
-
-        this->ui.status->setText("Log in to Twitch to see followed channels.");
-        this->ui.status->show();
         return;
     }
 
-    this->ui.status->setText("Loading followed channels...");
-    this->ui.status->show();
-    this->loadFollowedChannels(account->getUserId());
-    this->loadFollowedStreams(account->getUserId());
+    switch (this->source)
+    {
+        case Source::Following:
+        case Source::Discover:
+            this->loadFollowedChannels(account->getUserId());
+            break;
+        case Source::Watchlist:
+            this->channels.clear();
+            for (const auto &login : watchlist::get())
+            {
+                this->channels.emplace(login, login);
+            }
+            this->updateList();
+            break;
+        case Source::Search:
+            break;
+    }
 }
 
-void FollowedChannelsList::loadFollowedChannels(const QString &userID)
+void ChannelList::refreshStreams()
 {
-    this->loadingFollowedChannels = true;
-    this->followedChannelsError.clear();
-    this->pendingFollowedChannels.clear();
+    const auto account = getApp()->getAccounts()->twitch.getCurrent();
+    if (account->isAnon())
+    {
+        return;
+    }
+
+    switch (this->source)
+    {
+        case Source::Following:
+        case Source::Discover:
+            this->loadFollowedStreams(account->getUserId());
+            break;
+        case Source::Watchlist:
+            this->loadWatchlist();
+            break;
+        case Source::Search:
+            this->loadSearch();
+            break;
+    }
+}
+
+void ChannelList::loadFollowedChannels(const QString &userID)
+{
+    this->loadingChannels = true;
+    this->channelsError.clear();
+    this->pendingChannels.clear();
 
     CancellationToken token(false);
-    this->followedChannelsToken = token;
+    this->channelsToken = token;
     const auto requestToken = token;
     QPointer self(this);
 
@@ -388,14 +540,14 @@ void FollowedChannelsList::loadFollowedChannels(const QString &userID)
         [this](const auto &channels, const auto &state) {
             for (const auto &channel : channels)
             {
-                this->pendingFollowedChannels.insert_or_assign(
-                    channel.broadcasterID, channel);
+                this->pendingChannels.insert_or_assign(channel.broadcasterLogin,
+                                                       channel.broadcasterName);
             }
 
             if (state.done)
             {
-                this->loadingFollowedChannels = false;
-                this->followedChannels.swap(this->pendingFollowedChannels);
+                this->loadingChannels = false;
+                this->channels.swap(this->pendingChannels);
                 this->updateList();
             }
         },
@@ -405,14 +557,14 @@ void FollowedChannelsList::loadFollowedChannels(const QString &userID)
                 return;
             }
 
-            self->loadingFollowedChannels = false;
-            self->followedChannelsError = error;
+            self->loadingChannels = false;
+            self->channelsError = error;
             self->updateList();
         },
         std::move(token));
 }
 
-void FollowedChannelsList::loadFollowedStreams(const QString &userID)
+void ChannelList::loadFollowedStreams(const QString &userID)
 {
     this->loadingStreams = true;
     this->streamsError.clear();
@@ -428,15 +580,21 @@ void FollowedChannelsList::loadFollowedStreams(const QString &userID)
         [this](const auto &streams, const auto &state) {
             for (const auto &stream : streams)
             {
-                this->pendingStreams.insert_or_assign(stream.userId, stream);
+                this->pendingStreams.insert_or_assign(stream.userLogin, stream);
             }
 
-            if (state.done)
+            if (!state.done)
             {
-                this->loadingStreams = false;
-                this->streams.swap(this->pendingStreams);
-                this->updateList();
+                return;
             }
+            if (this->source == Source::Discover)
+            {
+                this->loadDiscover();
+                return;
+            }
+            this->loadingStreams = false;
+            this->streams.swap(this->pendingStreams);
+            this->updateList();
         },
         [self, requestToken](const QString &error) {
             if (self == nullptr || requestToken.isCancelled())
@@ -451,28 +609,217 @@ void FollowedChannelsList::loadFollowedStreams(const QString &userID)
         std::move(token));
 }
 
-void FollowedChannelsList::updateList()
+void ChannelList::loadWatchlist()
+{
+    const auto id = ++this->requestID;
+    const auto logins = watchlist::get();
+
+    this->streamsError.clear();
+    this->pendingStreams.clear();
+    this->pendingRequests = 0;
+    this->loadingStreams = !logins.isEmpty();
+    if (logins.isEmpty())
+    {
+        this->streams.clear();
+        this->updateList();
+        return;
+    }
+
+    QPointer self(this);
+    this->pendingRequests = int((logins.size() + MAX_LOGINS_PER_REQUEST - 1) /
+                                MAX_LOGINS_PER_REQUEST);
+    for (qsizetype i = 0; i < logins.size(); i += MAX_LOGINS_PER_REQUEST)
+    {
+        getHelix()->fetchStreams(
+            {}, logins.mid(i, MAX_LOGINS_PER_REQUEST),
+            [self, id](const auto &streams) {
+                if (self != nullptr && self->requestID == id)
+                {
+                    self->finishRequest(streams, {});
+                }
+            },
+            [self, id] {
+                if (self != nullptr && self->requestID == id)
+                {
+                    self->finishRequest({}, "Twitch didn't respond");
+                }
+            },
+            [] {});
+    }
+}
+
+void ChannelList::loadSearch()
+{
+    if (this->query.isEmpty())
+    {
+        return;
+    }
+
+    const auto id = ++this->requestID;
+    this->loadingStreams = true;
+    this->streamsError.clear();
+    this->pendingStreams.clear();
+    this->pendingRequests = 1;
+
+    getHelix()->searchChannels(
+        this->query, this,
+        [this, id](const auto &results) {
+            if (this->requestID != id)
+            {
+                return;
+            }
+
+            this->channels.clear();
+            QStringList live;
+            for (const auto &result : results)
+            {
+                this->channels.emplace(result.login, result.displayName);
+                if (result.isLive)
+                {
+                    live.append(result.login);
+                }
+            }
+            if (live.isEmpty())
+            {
+                this->finishRequest({}, {});
+                return;
+            }
+
+            // The search doesn't return the number of viewers
+            QPointer self(this);
+            getHelix()->fetchStreams(
+                {}, live,
+                [self, id](const auto &streams) {
+                    if (self != nullptr && self->requestID == id)
+                    {
+                        self->finishRequest(streams, {});
+                    }
+                },
+                [self, id] {
+                    if (self != nullptr && self->requestID == id)
+                    {
+                        self->finishRequest({}, "Twitch didn't respond");
+                    }
+                },
+                [] {});
+        },
+        [this, id](const QString &error) {
+            if (this->requestID == id)
+            {
+                this->finishRequest({}, error);
+            }
+        });
+}
+
+void ChannelList::loadDiscover()
+{
+    const auto id = ++this->requestID;
+
+    // Find the categories most followed channels are streaming in
+    std::map<QString, int> counts;
+    for (const auto &[login, stream] : this->pendingStreams)
+    {
+        // Make sure new follows are excluded from the results
+        this->channels.emplace(login, stream.userName);
+        if (!stream.gameId.isEmpty())
+        {
+            ++counts[stream.gameId];
+        }
+    }
+    this->pendingStreams.clear();
+
+    std::vector<std::pair<QString, int>> categories(counts.begin(),
+                                                    counts.end());
+    std::ranges::stable_sort(categories, [](const auto &a, const auto &b) {
+        return a.second > b.second;
+    });
+    if (categories.size() > DISCOVER_CATEGORIES)
+    {
+        categories.resize(DISCOVER_CATEGORIES);
+    }
+    if (categories.empty())
+    {
+        // No followed channel is live. Show the top streams of all categories.
+        categories.emplace_back(QString{}, 0);
+    }
+
+    const auto language = QLocale::system().name().section('_', 0, 0);
+    this->pendingRequests = int(categories.size());
+    for (const auto &[gameID, _] : categories)
+    {
+        getHelix()->getTopStreams(
+            gameID, language.size() == 2 ? language : QString{},
+            DISCOVER_STREAMS_PER_CATEGORY, this,
+            [this, id](const auto &streams) {
+                if (this->requestID == id)
+                {
+                    this->finishRequest(streams, {});
+                }
+            },
+            [this, id](const QString &error) {
+                if (this->requestID == id)
+                {
+                    this->finishRequest({}, error);
+                }
+            });
+    }
+}
+
+void ChannelList::finishRequest(const std::vector<HelixStream> &streams,
+                                const QString &error)
+{
+    for (const auto &stream : streams)
+    {
+        this->pendingStreams.insert_or_assign(stream.userLogin, stream);
+    }
+    if (!error.isEmpty())
+    {
+        this->streamsError = error;
+    }
+
+    --this->pendingRequests;
+    if (this->pendingRequests > 0)
+    {
+        return;
+    }
+
+    this->loadingStreams = false;
+    // Keep showing the previous streams if everything failed
+    if (this->streamsError.isEmpty() || !this->pendingStreams.empty())
+    {
+        this->streams.swap(this->pendingStreams);
+    }
+    this->updateList();
+}
+
+void ChannelList::updateList()
 {
     struct Entry {
+        // The login is used to identify channels
         QString id;
-        QString login;
         QString name;
         const HelixStream *stream{};
     };
 
     std::vector<Entry> entries;
-    entries.reserve(this->streams.size() + this->followedChannels.size());
-    for (const auto &[id, stream] : this->streams)
+    entries.reserve(this->streams.size() + this->channels.size());
+    for (const auto &[login, stream] : this->streams)
     {
-        entries.push_back({id, stream.userLogin, stream.userName, &stream});
+        // Followed channels have their own list
+        if (this->source != Source::Discover || !this->channels.contains(login))
+        {
+            entries.push_back({login, stream.userName, &stream});
+        }
     }
 
-    for (const auto &[id, channel] : this->followedChannels)
+    if (this->source != Source::Discover)
     {
-        if (!this->streams.contains(id))
+        for (const auto &[login, name] : this->channels)
         {
-            entries.push_back({id, channel.broadcasterLogin,
-                               channel.broadcasterName, nullptr});
+            if (!this->streams.contains(login))
+            {
+                entries.push_back({login, name, nullptr});
+            }
         }
     }
 
@@ -480,7 +827,7 @@ void FollowedChannelsList::updateList()
     for (int row = 0; row < this->ui.model->rowCount(); ++row)
     {
         auto *item = this->ui.model->item(row, int(Column::Channel));
-        existingRows.insert(item->data(CHANNEL_ID_ROLE).toString(), item);
+        existingRows.insert(item->data(CHANNEL_LOGIN_ROLE).toString(), item);
     }
 
     QSet<QString> currentIDs;
@@ -552,15 +899,14 @@ void FollowedChannelsList::updateList()
         }
 
         auto *first = this->ui.model->item(row, int(Column::Channel));
-        first->setData(entry.id, CHANNEL_ID_ROLE);
-        first->setData(entry.login, CHANNEL_LOGIN_ROLE);
+        first->setData(entry.id, CHANNEL_LOGIN_ROLE);
         first->setData(stream != nullptr, LIVE_ROLE);
     }
 
     for (int row = this->ui.model->rowCount() - 1; row >= 0; --row)
     {
         if (!currentIDs.contains(this->ui.model->item(row, int(Column::Channel))
-                                     ->data(CHANNEL_ID_ROLE)
+                                     ->data(CHANNEL_LOGIN_ROLE)
                                      .toString()))
         {
             this->ui.model->removeRow(row);
@@ -570,80 +916,90 @@ void FollowedChannelsList::updateList()
     this->updateStatus();
 }
 
-void FollowedChannelsList::updateStatus()
+void ChannelList::updateStatus()
 {
-    const auto query = this->ui.search->text().trimmed();
     const auto account = getApp()->getAccounts()->twitch.getCurrent();
+    QString status;
 
     if (account->isAnon())
     {
-        this->ui.status->setText("Log in to Twitch to see followed channels.");
+        status = "Log in to Twitch to see channels.";
     }
     else if (!this->streamsError.isEmpty())
     {
-        this->ui.status->setText("Failed to load followed streams: " +
-                                 this->streamsError);
+        status = "Failed to load streams: " + this->streamsError;
     }
-    else if (this->ui.showOffline->isChecked() &&
-             !this->followedChannelsError.isEmpty())
+    else if (this->showsOffline() && !this->channelsError.isEmpty())
     {
-        this->ui.status->setText("Failed to load followed channels: " +
-                                 this->followedChannelsError);
-    }
-    else if (this->loadingStreams || (this->ui.showOffline->isChecked() &&
-                                      this->loadingFollowedChannels))
-    {
-        this->ui.status->setText("Loading followed channels...");
+        status = "Failed to load channels: " + this->channelsError;
     }
     else if (this->ui.proxyModel->rowCount() == 0)
     {
-        if (!query.isEmpty())
+        if (this->loadingStreams ||
+            (this->showsOffline() && this->loadingChannels))
         {
-            this->ui.status->setText("No matching channels.");
+            status = this->source == Source::Search ? "Searching..."
+                                                    : "Loading channels...";
         }
-        else if (this->ui.showOffline->isChecked())
+        else if (!this->query.isEmpty())
         {
-            this->ui.status->setText("No followed channels found.");
+            status = "No matching channels.";
         }
         else
         {
-            this->ui.status->setText("No followed channels are live.");
+            switch (this->source)
+            {
+                case Source::Following:
+                    status = this->showsOffline()
+                                 ? "No followed channels found."
+                                 : "No followed channels are live.";
+                    break;
+                case Source::Watchlist:
+                    status =
+                        "Search for a channel, then right-click it and choose "
+                        "\"Add to watchlist\". You don't need to follow it.";
+                    break;
+                case Source::Discover:
+                    status = "Nothing found.";
+                    break;
+                case Source::Search:
+                    break;
+            }
         }
     }
-    else
-    {
-        this->ui.status->clear();
-    }
 
-    this->ui.status->setVisible(!this->ui.status->text().isEmpty());
+    this->ui.status->setText(status);
+    this->ui.status->setVisible(!status.isEmpty());
 }
 
-void FollowedChannelsList::openChannelInNewTab(const QString &channelLogin)
+void ChannelList::openChannelInNewTab(const QString &channelLogin)
 {
     if (channelLogin.isEmpty())
     {
         return;
     }
 
+    this->window->showTabs();
     auto *tab = this->window->getNotebook().addPage(true);
     tab->appendNewSplit(false)->setChannel(
         getApp()->getTwitch()->getOrAddChannel(channelLogin));
 }
 
-void FollowedChannelsList::openChannelInNewSplit(const QString &channelLogin)
+void ChannelList::openChannelInNewSplit(const QString &channelLogin)
 {
     if (channelLogin.isEmpty())
     {
         return;
     }
 
+    this->window->showTabs();
     this->window->getNotebook()
         .getOrAddSelectedPage()
         ->appendNewSplit(false)
         ->setChannel(getApp()->getTwitch()->getOrAddChannel(channelLogin));
 }
 
-void FollowedChannelsList::showChat(const QString &channelLogin)
+void ChannelList::showChat(const QString &channelLogin)
 {
     if (channelLogin.isEmpty())
     {
@@ -666,6 +1022,7 @@ void FollowedChannelsList::showChat(const QString &channelLogin)
                 channel->getName().compare(channelLogin, Qt::CaseInsensitive) ==
                     0)
             {
+                this->window->showTabs();
                 notebook.select(page);
                 page->setSelected(split);
                 return;
@@ -676,10 +1033,16 @@ void FollowedChannelsList::showChat(const QString &channelLogin)
     this->openChannelInNewTab(channelLogin);
 }
 
-void FollowedChannelsList::watchChannel(const QString &channelLogin)
+void ChannelList::watchChannel(const QString &channelLogin)
 {
     if (channelLogin.isEmpty())
     {
+        return;
+    }
+
+    if (auto *watchView = this->window->getWatchView())
+    {
+        watchView->watch(channelLogin);
         return;
     }
 
@@ -694,13 +1057,10 @@ void FollowedChannelsList::watchChannel(const QString &channelLogin)
     this->lastWatchedChannel = channelLogin;
     this->lastWatchedTimer.start();
 
-    if (!this->window->playInStreamPane(channelLogin))
-    {
-        openStreamlinkForChannelOrUrl(channelLogin);
-    }
+    openStreamlinkForChannelOrUrl(channelLogin);
 }
 
-QString FollowedChannelsList::selectedChannel() const
+QString ChannelList::selectedChannel() const
 {
     const auto index = this->ui.list->currentIndex();
     if (!index.isValid())
@@ -712,7 +1072,7 @@ QString FollowedChannelsList::selectedChannel() const
         .toString();
 }
 
-void FollowedChannelsList::showContextMenu(QPoint position)
+void ChannelList::showContextMenu(QPoint position)
 {
     this->ui.list->setCurrentIndex(this->ui.list->indexAt(position));
     const auto channel = this->selectedChannel();
@@ -725,6 +1085,38 @@ void FollowedChannelsList::showContextMenu(QPoint position)
     auto *menu = new QMenu(this);
     menu->setAttribute(Qt::WA_DeleteOnClose);
 
+    menu->addAction("&Watch", this, [this, channel] {
+        this->watchChannel(channel);
+    });
+    if (auto *watchView = this->window->getWatchView())
+    {
+        menu->addAction("Add as s&econd stream", watchView,
+                        [watchView, channel] {
+                            watchView->watchSecond(channel);
+                        });
+    }
+    if (watchlist::get().contains(channel, Qt::CaseInsensitive))
+    {
+        menu->addAction("&Remove from watchlist", this, [channel] {
+            watchlist::remove(channel);
+        });
+    }
+    else
+    {
+        menu->addAction("Add to w&atchlist", this, [channel] {
+            watchlist::add(channel);
+        });
+    }
+    menu->addSeparator();
+
+    menu->addAction("Open chat in &new split", this, [this, channel] {
+        this->openChannelInNewSplit(channel);
+    });
+    menu->addAction("Open chat in new &tab", this, [this, channel] {
+        this->openChannelInNewTab(channel);
+    });
+    menu->addSeparator();
+
     menu->addAction("&Open link", this, [url] {
         QDesktopServices::openUrl(QUrl(url));
     });
@@ -736,17 +1128,6 @@ void FollowedChannelsList::showContextMenu(QPoint position)
     }
     menu->addAction("&Copy link", this, [url] {
         crossPlatformCopy(url);
-    });
-    menu->addSeparator();
-
-    menu->addAction("Open chat + &stream", this, [this, channel] {
-        this->watchChannel(channel);
-    });
-    menu->addAction("Open in &new split", this, [this, channel] {
-        this->openChannelInNewSplit(channel);
-    });
-    menu->addAction("Open in new &tab", this, [this, channel] {
-        this->openChannelInNewTab(channel);
     });
     menu->addSeparator();
 
