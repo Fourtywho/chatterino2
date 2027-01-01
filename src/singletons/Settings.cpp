@@ -27,6 +27,8 @@
 
 #include <pajlada/signals/scoped-connection.hpp>
 
+#include <algorithm>
+
 namespace {
 
 using namespace chatterino;
@@ -1154,6 +1156,7 @@ Settings::Settings(const Modes &modes, const Args &args,
                            this->loggedChannels);
 
     instance_ = this;
+    this->initListFonts();
 
 #ifdef USEWINSDK
     this->autorun = isRegisteredForStartup();
@@ -1195,6 +1198,26 @@ pajlada::Settings::SettingManager::SaveResult Settings::requestSave() const
     }
 
     return res;
+}
+
+void Settings::initListFonts()
+{
+    if (this->listNameFontFamily.getValue().isEmpty())
+    {
+        this->listNameFontFamily = this->chatFontFamily.getValue();
+    }
+    if (this->listNameFontSize <= 0)
+    {
+        this->listNameFontSize = this->chatFontSize + 1;
+    }
+    if (this->listDetailFontFamily.getValue().isEmpty())
+    {
+        this->listDetailFontFamily = this->chatFontFamily.getValue();
+    }
+    if (this->listDetailFontSize <= 0)
+    {
+        this->listDetailFontSize = std::max(this->chatFontSize - 1, 1);
+    }
 }
 
 void Settings::saveSnapshot()

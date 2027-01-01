@@ -832,6 +832,8 @@ set(SOURCE_FILES
 
         widgets/helper/AvatarLoader.cpp
         widgets/helper/AvatarLoader.hpp
+        widgets/helper/HoverLabel.cpp
+        widgets/helper/HoverLabel.hpp
         widgets/helper/StreamTitleLabel.cpp
         widgets/helper/StreamTitleLabel.hpp
         widgets/helper/ChannelView.cpp

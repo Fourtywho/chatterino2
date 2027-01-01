@@ -4,9 +4,6 @@
 
 #include "widgets/helper/FontSettingWidget.hpp"
 
-#include "Application.hpp"
-#include "singletons/Fonts.hpp"
-#include "singletons/Settings.hpp"
 #include "widgets/dialogs/font/FontSettingDialog.hpp"
 
 #include <QFont>
@@ -16,16 +13,14 @@
 
 namespace chatterino {
 
-FontSettingWidget::FontSettingWidget(QStringSetting &family, IntSetting &size,
+FontSettingWidget::FontSettingWidget(const QString &label,
+                                     QStringSetting &family, IntSetting &size,
                                      IntSetting &weight, QWidget *parent)
     : QWidget(parent)
     , familySetting(family)
     , sizeSetting(size)
     , weightSetting(weight)
     , currentLabel(new QLabel)
-    , listener([this] {
-        this->updateCurrentLabel();
-    })
 {
     auto *layout = new QHBoxLayout;
     auto *button = new QToolButton;
@@ -33,9 +28,14 @@ FontSettingWidget::FontSettingWidget(QStringSetting &family, IntSetting &size,
     this->setLayout(layout);
     this->updateCurrentLabel();
 
-    this->listener.add(getApp()->getFonts()->fontChanged);
+    const auto update = [this] {
+        this->updateCurrentLabel();
+    };
+    family.connect(update, this->signalHolder, false);
+    size.connect(update, this->signalHolder, false);
+    weight.connect(update, this->signalHolder, false);
 
-    layout->addWidget(new QLabel("Font:"));
+    layout->addWidget(new QLabel(label + ":"));
     layout->addStretch(1);
     layout->addWidget(this->currentLabel);
     layout->addWidget(button);
@@ -49,10 +49,14 @@ FontSettingWidget::FontSettingWidget(QStringSetting &family, IntSetting &size,
 
 void FontSettingWidget::updateCurrentLabel()
 {
-    QFont font = getApp()->getFonts()->getFont(FontStyle::ChatMedium, 1);
-    QString family = font.family();
-    QString ptSize = QString::number(font.pointSize());
-    this->currentLabel->setText(family + ", " + ptSize + "pt");
+    auto text = QStringLiteral("%1, %2pt")
+                    .arg(this->familySetting.getValue())
+                    .arg(this->sizeSetting.getValue());
+    if (this->weightSetting >= QFont::DemiBold)
+    {
+        text += ", bold";
+    }
+    this->currentLabel->setText(text);
 }
 
 void FontSettingWidget::showDialog()

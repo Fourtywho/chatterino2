@@ -5,8 +5,8 @@
 #pragma once
 
 #include "common/ChatterinoSetting.hpp"
-#include "util/SignalListener.hpp"
 
+#include <pajlada/signals/signalholder.hpp>
 #include <QLabel>
 #include <QWidget>
 
@@ -19,8 +19,9 @@ class FontSettingDialog;
 class FontSettingWidget : public QWidget
 {
 public:
-    FontSettingWidget(QStringSetting &family, IntSetting &size,
-                      IntSetting &weight, QWidget *parent = nullptr);
+    FontSettingWidget(const QString &label, QStringSetting &family,
+                      IntSetting &size, IntSetting &weight,
+                      QWidget *parent = nullptr);
 
 private:
     void updateCurrentLabel();
@@ -33,7 +34,7 @@ private:
     IntSetting &weightSetting;
 
     QLabel *currentLabel;
-    SignalListener listener;
+    pajlada::Signals::SignalHolder signalHolder;
 };
 
 }  // namespace chatterino

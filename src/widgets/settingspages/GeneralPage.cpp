@@ -245,9 +245,18 @@ void GeneralPage::initLayout(GeneralPageView &layout)
                      "the whole width of the window.")
         ->addTo(layout);
 
-    layout.addWidget(new FontSettingWidget(s.chatFontFamily, s.chatFontSize,
-                                           s.chatFontWeight),
-                     {"font", "weight", "size"});
+    layout.addWidget(new FontSettingWidget("Chat font", s.chatFontFamily,
+                                           s.chatFontSize, s.chatFontWeight),
+                     {"font", "weight", "size", "bold"});
+    layout.addWidget(
+        new FontSettingWidget("Channel list names", s.listNameFontFamily,
+                              s.listNameFontSize, s.listNameFontWeight),
+        {"font", "weight", "size", "bold"});
+    layout.addWidget(
+        new FontSettingWidget("Channel list category and time",
+                              s.listDetailFontFamily, s.listDetailFontSize,
+                              s.listDetailFontWeight),
+        {"font", "weight", "size", "bold"});
 
     SettingWidget::inverseCheckbox("Show message reply context",
                                    s.hideReplyContext)

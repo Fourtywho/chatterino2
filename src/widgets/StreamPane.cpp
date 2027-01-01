@@ -10,6 +10,7 @@
 #include "singletons/Theme.hpp"
 #include "util/Helpers.hpp"
 #include "util/StreamLink.hpp"
+#include "widgets/helper/HoverLabel.hpp"
 #include "widgets/helper/StreamTitleLabel.hpp"
 
 #include <QComboBox>
@@ -25,6 +26,7 @@
 #include <QSlider>
 #include <QStackedLayout>
 #include <QStandardPaths>
+#include <QStringBuilder>
 #include <QTimer>
 #include <QToolButton>
 #include <QUrl>
@@ -42,7 +44,7 @@ using namespace chatterino;
 
 constexpr qsizetype MAX_LOG_LENGTH = 2000;
 
-const QString DEFAULT_QUALITY = QStringLiteral("Auto");
+const QString DEFAULT_QUALITY = QStringLiteral("Best");
 
 const QString WHEEL_MESSAGE = QStringLiteral("chatterino-wheel");
 
@@ -155,9 +157,9 @@ StreamPane::StreamPane(QWidget *parent)
     QObject::connect(this->ui_.onTop, &QToolButton::toggled, this, updateOnTop);
     this->ui_.onTop->setChecked(getSettings()->streamPopoutOnTop);
     updateOnTop(this->ui_.onTop->isChecked());
-    this->ui_.reload = makeButton({}, "Restart this stream");
-    this->ui_.stop = makeButton({}, "Stop this stream");
-    this->ui_.close = makeButton("Close", "Remove this stream");
+    this->ui_.reload = makeButton({}, "Reload stream");
+    this->ui_.stop = makeButton({}, "Stop stream");
+    this->ui_.close = makeButton("Close", "Close this stream");
     this->ui_.mute = makeButton({}, {});
     this->ui_.reload->setEnabled(false);
     this->ui_.stop->setEnabled(false);
@@ -176,6 +178,7 @@ StreamPane::StreamPane(QWidget *parent)
     this->ui_.volume->setValue(getSettings()->streamPaneVolume);
     this->ui_.volume->setFixedWidth(80);
     this->ui_.volume->setFocusPolicy(Qt::NoFocus);
+    this->ui_.volume->setToolTip("Volume");
 
     auto *controls = new QHBoxLayout;
     controls->setContentsMargins(4, 4, 4, 4);
@@ -285,6 +288,14 @@ StreamPane::StreamPane(QWidget *parent)
     // accident would restart the stream.
     this->ui_.quality->installEventFilter(this);
     this->ui_.volume->installEventFilter(this);
+
+    auto *hoverLabel = new HoverLabel(this);
+    for (auto *button : this->findChildren<QToolButton *>())
+    {
+        hoverLabel->install(button);
+    }
+    hoverLabel->install(this->ui_.quality);
+    hoverLabel->install(this->ui_.volume);
 
     this->setButtons(
         {.window = true, .tabs = false, .close = false, .popped = false});
@@ -465,7 +476,7 @@ void StreamPane::updateMuted()
     {
         this->ui_.mute->setIcon(QIcon(":/buttons/volume-muted.svg"));
         this->ui_.mute->setToolTip(
-            "Muted. Click to unmute, right-click to mute all others");
+            "Unmute stream\nRight-click: only hear this stream");
         this->ui_.volume->setStyleSheet(MUTED_SLIDER_STYLE);
     }
     else
@@ -473,7 +484,8 @@ void StreamPane::updateMuted()
         this->ui_.mute->setIcon(QIcon(this->theme->isLightTheme()
                                           ? ":/buttons/volume-lightMode.svg"
                                           : ":/buttons/volume-darkMode.svg"));
-        this->ui_.mute->setToolTip("Mute. Right-click to mute all others");
+        this->ui_.mute->setToolTip(
+            "Mute stream\nRight-click: only hear this stream");
         this->ui_.volume->setStyleSheet({});
     }
 }
@@ -502,10 +514,18 @@ void StreamPane::updateQualities()
     }
     this->ui_.quality->setEnabled(true);
 
-    if (!this->quality_.isEmpty())
+    const auto opening = openingRegex.match(this->log_);
+    if (this->quality_.isEmpty())
+    {
+        if (opening.hasMatch())
+        {
+            this->ui_.quality->setItemText(
+                0, DEFAULT_QUALITY % u" (" % opening.captured(1) % u')');
+        }
+    }
+    else
     {
         // This might be a lower one if the selected one isn't available
-        const auto opening = openingRegex.match(this->log_);
         const auto index = this->ui_.quality->findData(
             opening.hasMatch() ? opening.captured(1) : this->quality_);
         this->ui_.quality->setCurrentIndex(std::max(index, 0));
@@ -577,6 +597,7 @@ void StreamPane::play(const QString &channelLogin)
         "--idle=no",
         "--keep-open=no",
         "--cache=yes",
+        "--hwdec=auto-safe",
         "-",
     });
     // Nobody reads mpv's output

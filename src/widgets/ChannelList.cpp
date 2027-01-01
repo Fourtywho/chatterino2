@@ -9,7 +9,6 @@
 #include "controllers/accounts/AccountController.hpp"
 #include "providers/twitch/TwitchAccount.hpp"
 #include "providers/twitch/TwitchIrcServer.hpp"
-#include "singletons/Fonts.hpp"
 #include "singletons/Settings.hpp"
 #include "util/Clipboard.hpp"
 #include "util/CustomPlayer.hpp"
@@ -174,8 +173,8 @@ public:
         }
 
         const bool selected = opt.state.testFlag(QStyle::State_Selected);
-        auto color = opt.palette.color(selected ? QPalette::HighlightedText
-                                                : QPalette::Text);
+        const auto color = opt.palette.color(
+            selected ? QPalette::HighlightedText : QPalette::Text);
 
         const QFontMetrics nameMetrics(opt.font);
         const QFontMetrics secondaryMetrics(this->secondaryFont);
@@ -193,8 +192,16 @@ public:
             secondaryMetrics.elidedText(index.data(SECONDARY_ROLE).toString(),
                                         Qt::ElideRight, rect.width());
 
-        color.setAlphaF(color.alphaF() * 0.7F);
-        painter->setPen(color);
+        // Mix the color with the background instead of using a translucent one,
+        // since translucent text isn't as sharp
+        const auto background =
+            opt.palette.color(selected ? QPalette::Highlight : QPalette::Base);
+        const auto mix = [](int foreground, int background) {
+            return (foreground * 3 + background) / 4;
+        };
+        painter->setPen(QColor(mix(color.red(), background.red()),
+                               mix(color.green(), background.green()),
+                               mix(color.blue(), background.blue())));
         painter->setFont(this->secondaryFont);
         painter->drawText(QRect(rect.left(), top + nameMetrics.height(),
                                 rect.width(), secondaryMetrics.height()),
@@ -370,10 +377,26 @@ ChannelList::ChannelList(Source source, Window *window, WatchView *watchView, QW
                                                 this->delegate);
         this->ui.list->setItemDelegateForColumn(int(Column::Viewers),
                                                 this->delegate);
-        this->signalHolder_.managedConnect(getApp()->getFonts()->fontChanged,
-                                           [this] {
-                                               this->updateFonts();
-                                           });
+        for (auto *setting : {&getSettings()->listNameFontFamily,
+                              &getSettings()->listDetailFontFamily})
+        {
+            setting->connect(
+                [this] {
+                    this->updateFonts();
+                },
+                this->signalHolder_, false);
+        }
+        for (auto *setting : {&getSettings()->listNameFontSize,
+                              &getSettings()->listNameFontWeight,
+                              &getSettings()->listDetailFontSize,
+                              &getSettings()->listDetailFontWeight})
+        {
+            setting->connect(
+                [this] {
+                    this->updateFonts();
+                },
+                this->signalHolder_, false);
+        }
         this->updateFonts();
 
         // These are provided by the sidebar or don't make sense there
@@ -511,13 +534,18 @@ void ChannelList::updateFonts()
         return;
     }
 
-    auto *fonts = getApp()->getFonts();
-    // Names are a bit larger than chat, the line below is a bit smaller
-    auto font = fonts->getFont(FontStyle::ChatMedium, this->scale());
-    auto secondaryFont = font;
-    secondaryFont.setPointSizeF(
-        std::max(font.pointSizeF() - this->scale(), 1.0));
-    font.setPointSizeF(font.pointSizeF() + this->scale());
+    const auto makeFont = [this](const auto &family, int size, int weight) {
+        QFont result(family.getValue(), -1, weight);
+        result.setPointSizeF(std::max(size, 1) * double(this->scale()));
+        return result;
+    };
+    auto *settings = getSettings();
+    const auto font =
+        makeFont(settings->listNameFontFamily, settings->listNameFontSize,
+                 settings->listNameFontWeight);
+    const auto secondaryFont =
+        makeFont(settings->listDetailFontFamily, settings->listDetailFontSize,
+                 settings->listDetailFontWeight);
 
     this->ui.list->setFont(font);
     // Setting the attributes explicitly prevents inheriting them from the list

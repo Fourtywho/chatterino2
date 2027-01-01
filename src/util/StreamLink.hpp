@@ -41,11 +41,10 @@ QString getStreamlinkPath();
 /// Returns an empty string if it isn't found.
 QString findMpv();
 
-/// Streamlink arguments that open the channel with the preferred quality and the
-/// user's additional options. "Choose" is treated as "Source".
+/// Streamlink arguments that open the channel with the user's additional options
 ///
-/// @param quality Overrides the preferred quality unless empty. If a stream
-///                doesn't have it, the next lower resolution is used.
+/// @param quality Use the best quality if this is empty. If a stream doesn't have
+///                this quality, the next lower resolution is used.
 QStringList getStreamlinkArguments(const QString &channelLogin,
                                    const QString &quality);
 

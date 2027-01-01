@@ -153,6 +153,9 @@ public:
     /// Returns the result from the save, or Skipped if disableSave has been called
     pajlada::Settings::SettingManager::SaveResult requestSave() const;
 
+    /// Initializes the fonts of the channel lists based on the chat font
+    void initListFonts();
+
     void saveSnapshot();
     void restoreSnapshot();
 
@@ -259,6 +262,17 @@ public:
         "/appearance/currentFontWeight",
         QFont::Normal,
     };
+    // Fonts of the channel lists. The family and size are set to values based on
+    // the chat font when they're first used.
+    QStringSetting listNameFontFamily = {"/appearance/listName/fontFamily", ""};
+    IntSetting listNameFontSize = {"/appearance/listName/fontSize", 0};
+    IntSetting listNameFontWeight = {"/appearance/listName/fontWeight",
+                                     QFont::Bold};
+    QStringSetting listDetailFontFamily = {"/appearance/listDetail/fontFamily",
+                                           ""};
+    IntSetting listDetailFontSize = {"/appearance/listDetail/fontSize", 0};
+    IntSetting listDetailFontWeight = {"/appearance/listDetail/fontWeight",
+                                       QFont::Bold};
     BoolSetting hideReplyContext = {"/appearance/hideReplyContext", false};
     BoolSetting showReplyButton = {"/appearance/showReplyButton", false};
     BoolSetting stripReplyMention = {"/appearance/stripReplyMention", true};

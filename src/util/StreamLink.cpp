@@ -253,14 +253,13 @@ QString findMpv()
 QStringList getStreamlinkArguments(const QString &channelLogin,
                                    const QString &qualityOverride)
 {
-    auto [quality, args] = getPreferredQuality();
-    if (!qualityOverride.isEmpty())
-    {
-        quality = withFallbacks(qualityOverride);
-        args.clear();
-    }
-    args << "twitch.tv/" + channelLogin << quality
-         << QProcess::splitCommand(getSettings()->streamlinkOpts.getValue());
+    // Without this, only H.264 is available, which is usually limited to 1080p.
+    // It comes first, so that the user's options can override it.
+    QStringList args{"--twitch-supported-codecs", "h264,h265,av1"};
+    args << QProcess::splitCommand(getSettings()->streamlinkOpts.getValue());
+    args << "twitch.tv/" + channelLogin
+         << (qualityOverride.isEmpty() ? "best"
+                                       : withFallbacks(qualityOverride));
     return args;
 }
 

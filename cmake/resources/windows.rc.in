@@ -3,8 +3,8 @@
 IDI_ICON1   ICON    "@RES_DIR@/icon.ico"
 
 VS_VERSION_INFO VERSIONINFO
-    FILEVERSION        @PROJECT_VERSION_MAJOR@,@PROJECT_VERSION_MINOR@,@PROJECT_VERSION_PATCH@,@PROJECT_VERSION_TWEAK@
-    PRODUCTVERSION     @PROJECT_VERSION_MAJOR@,@PROJECT_VERSION_MINOR@,@PROJECT_VERSION_PATCH@,@PROJECT_VERSION_TWEAK@
+    FILEVERSION        @WATCH_VERSION_COMMAS@
+    PRODUCTVERSION     @WATCH_VERSION_COMMAS@
     FILEFLAGSMASK      VS_FFI_FILEFLAGSMASK
     FILEFLAGS          VS_FF_SPECIALBUILD
     FILEOS             VOS__WINDOWS32
@@ -15,11 +15,11 @@ BEGIN
     BEGIN
         BLOCK "040904b0"
         BEGIN
-            VALUE "ProductName",      "Chatterino"
-            VALUE "ProductVersion",   "@PROJECT_VERSION@"
+            VALUE "ProductName",      "Chatterino Watch"
+            VALUE "ProductVersion",   "@WATCH_VERSION@"
             VALUE "CompanyName",      "Chatterino, @PROJECT_HOMEPAGE_URL@"
-            VALUE "FileDescription",  "Chatterino"
-            VALUE "FileVersion",      "@PROJECT_VERSION@"
+            VALUE "FileDescription",  "Chatterino Watch"
+            VALUE "FileVersion",      "@WATCH_VERSION@"
             VALUE "SpecialBuild",     "@GIT_COMMIT@"
             VALUE "InternalName",     "Chatterino"
             VALUE "OriginalFilename", "Chatterino"
