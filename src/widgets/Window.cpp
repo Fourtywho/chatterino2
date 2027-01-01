@@ -261,7 +261,7 @@ void Window::addLayout()
         this->watchSplitter_->setStretchFactor(0, 0);
         this->watchSplitter_->setStretchFactor(1, 1);
         this->watchSplitter_->setStretchFactor(2, 0);
-        this->watchSplitter_->setSizes({240, 960, 340});
+        this->watchSplitter_->setSizes({280, 920, 340});
         this->watchSplitter_->restoreState(QByteArray::fromBase64(
             getSettings()->watchLayoutSplitter.getValue().toLatin1()));
         this->notebook_->setVisible(getSettings()->watchLayoutShowTabs);

@@ -36,7 +36,7 @@ namespace chatterino {
 inline const QString CHATTERINO_VERSION = QStringLiteral("2.5.6");
 
 /// Version of this fork. CHATTERINO_VERSION is the version it's based on.
-inline constexpr QStringView WATCH_VERSION = u"1.2.0";
+inline constexpr QStringView WATCH_VERSION = u"1.3.0";
 
 class Version
 {

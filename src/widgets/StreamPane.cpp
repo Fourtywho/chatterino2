@@ -5,9 +5,12 @@
 #include "widgets/StreamPane.hpp"
 
 #include "common/QLogging.hpp"
+#include "providers/twitch/api/Helix.hpp"
 #include "singletons/Settings.hpp"
 #include "singletons/Theme.hpp"
+#include "util/Helpers.hpp"
 #include "util/StreamLink.hpp"
+#include "widgets/helper/StreamTitleLabel.hpp"
 
 #include <QComboBox>
 #include <QDesktopServices>
@@ -30,6 +33,7 @@
 #include <QWheelEvent>
 
 #include <algorithm>
+#include <chrono>
 #include <vector>
 
 namespace {
@@ -104,6 +108,7 @@ StreamPane::StreamPane(QWidget *parent)
     : BaseWidget(parent)
     , ipc_(new QLocalSocket(this))
     , ipcTimer_(new QTimer(this))
+    , infoTimer_(new QTimer(this))
 {
     this->ui_.video = new QWidget;
     // mpv needs a real window to render into. Don't turn the rest of Chatterino
@@ -150,18 +155,14 @@ StreamPane::StreamPane(QWidget *parent)
     QObject::connect(this->ui_.onTop, &QToolButton::toggled, this, updateOnTop);
     this->ui_.onTop->setChecked(getSettings()->streamPopoutOnTop);
     updateOnTop(this->ui_.onTop->isChecked());
-    this->ui_.reload = makeButton("Reload", "Restart this stream");
-    this->ui_.stop = makeButton("Stop", "Stop this stream");
+    this->ui_.reload = makeButton({}, "Restart this stream");
+    this->ui_.stop = makeButton({}, "Stop this stream");
     this->ui_.close = makeButton("Close", "Remove this stream");
     this->ui_.mute = makeButton({}, {});
     this->ui_.reload->setEnabled(false);
     this->ui_.stop->setEnabled(false);
 
-    this->ui_.title = new QLabel;
-    this->ui_.title->setTextFormat(Qt::PlainText);
-    // Long names must not push the buttons out of the pane
-    this->ui_.title->setSizePolicy(QSizePolicy::Ignored,
-                                   QSizePolicy::Preferred);
+    this->ui_.title = new StreamTitleLabel;
 
     this->ui_.quality = new QComboBox;
     this->ui_.quality->setToolTip("Stream quality");
@@ -256,6 +257,12 @@ StreamPane::StreamPane(QWidget *parent)
                          }
                      });
 
+    this->infoTimer_->setInterval(std::chrono::minutes(1));
+    QObject::connect(this->infoTimer_, &QTimer::timeout, this, [this] {
+        this->updateTitle();
+        this->loadStreamInfo();
+    });
+
     this->ipcTimer_->setInterval(250);
     QObject::connect(this->ipcTimer_, &QTimer::timeout, this,
                      &StreamPane::connectToPlayer);
@@ -281,7 +288,7 @@ StreamPane::StreamPane(QWidget *parent)
 
     this->setButtons(
         {.window = true, .tabs = false, .close = false, .popped = false});
-    this->updateMuted();
+    this->updateIcons();
     allPanes().push_back(this);
 }
 
@@ -414,6 +421,41 @@ void StreamPane::readPlayerMessages()
 void StreamPane::themeChangedEvent()
 {
     BaseWidget::themeChangedEvent();
+    this->updateIcons();
+}
+
+void StreamPane::updateTitle()
+{
+    this->ui_.title->setStream(this->channel_, this->streamTitle_,
+                               formatStreamUptime(this->streamStartedAt_));
+}
+
+void StreamPane::loadStreamInfo()
+{
+    QPointer self(this);
+    getHelix()->fetchStreams(
+        {}, {this->channel_},
+        [self, channel = this->channel_](const auto &streams) {
+            if (self == nullptr || self->channel_ != channel || streams.empty())
+            {
+                return;
+            }
+            self->streamTitle_ = streams.front().title;
+            self->streamStartedAt_ = streams.front().startedAt;
+            self->updateTitle();
+        },
+        [] {
+            // Keep the previous title. We'll try again in a minute.
+        },
+        [] {});
+}
+
+void StreamPane::updateIcons()
+{
+    const QString suffix =
+        this->theme->isLightTheme() ? "-lightMode.svg" : "-darkMode.svg";
+    this->ui_.reload->setIcon(QIcon(":/buttons/stream-reload" + suffix));
+    this->ui_.stop->setIcon(QIcon(":/buttons/stream-stop" + suffix));
     this->updateMuted();
 }
 
@@ -479,10 +521,18 @@ void StreamPane::play(const QString &channelLogin)
 
     this->stopProcesses();
     const bool isFirst = this->channel_.isEmpty();
+    const bool isOtherChannel = this->channel_ != channelLogin;
     this->channel_ = channelLogin;
     this->channelChanged(channelLogin);
     this->log_.clear();
-    this->ui_.title->setText(channelLogin);
+    if (isOtherChannel)
+    {
+        this->streamTitle_.clear();
+        this->streamStartedAt_.clear();
+    }
+    this->updateTitle();
+    this->loadStreamInfo();
+    this->infoTimer_->start();
     this->ui_.reload->setEnabled(true);
 
     // Start muted if the user is already listening to something else
@@ -594,6 +644,7 @@ void StreamPane::stop()
 void StreamPane::stopProcesses()
 {
     this->ipcTimer_->stop();
+    this->infoTimer_->stop();
     this->ipc_->abort();
     // mpv first, so that it doesn't play the rest of its buffer
     dispose(this->mpv_);

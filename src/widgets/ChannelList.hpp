@@ -23,6 +23,7 @@ class QTimer;
 
 namespace chatterino {
 
+class ChannelDelegate;
 class ChannelListFilterModel;
 class WatchView;
 class Window;
@@ -59,6 +60,9 @@ public:
 
 private:
     void themeChangedEvent() override;
+    void scaleChangedEvent(float scale) override;
+    /// Applies the chat font in the sidebar
+    void updateFonts();
     void load();
     /// Reload the channels that might be offline
     void refreshChannels();
@@ -97,6 +101,8 @@ private:
         ChannelListFilterModel *proxyModel;
         QTableView *list;
     } ui;
+
+    ChannelDelegate *delegate{};
 
     const Source source;
     const bool compact;

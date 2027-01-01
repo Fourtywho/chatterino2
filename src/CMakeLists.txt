@@ -832,6 +832,8 @@ set(SOURCE_FILES
 
         widgets/helper/AvatarLoader.cpp
         widgets/helper/AvatarLoader.hpp
+        widgets/helper/StreamTitleLabel.cpp
+        widgets/helper/StreamTitleLabel.hpp
         widgets/helper/ChannelView.cpp
         widgets/helper/ChannelView.hpp
         widgets/helper/CmdDeleteKeyFilter.cpp

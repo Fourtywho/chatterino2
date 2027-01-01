@@ -493,4 +493,28 @@ std::pair<QStringView, QStringView> splitOnce(QStringView haystack,
     };
 }
 
+qint64 streamUptimeSeconds(const QString &startedAt)
+{
+    const auto started = QDateTime::fromString(startedAt, Qt::ISODate);
+    if (!started.isValid())
+    {
+        return -1;
+    }
+
+    return started.secsTo(QDateTime::currentDateTimeUtc());
+}
+
+QString formatStreamUptime(const QString &startedAt)
+{
+    const auto seconds = streamUptimeSeconds(startedAt);
+    if (seconds < 0)
+    {
+        return {};
+    }
+
+    const auto hours = seconds / 3600;
+    const auto minutes = (seconds % 3600) / 60;
+    return QStringLiteral("%1h %2m").arg(hours).arg(minutes);
+}
+
 }  // namespace chatterino

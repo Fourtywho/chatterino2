@@ -84,6 +84,12 @@ QString formatRichNamedLink(const QString &url, const QString &name,
 
 QString shortenString(const QString &str, unsigned maxWidth = 50);
 
+/// Seconds since a stream started (ISO 8601) or -1 if the time is invalid
+qint64 streamUptimeSeconds(const QString &startedAt);
+
+/// Formats how long a stream has been live, e.g. "3h 12m"
+QString formatStreamUptime(const QString &startedAt);
+
 template <typename T>
 QString localizeNumbers(T number)
 {

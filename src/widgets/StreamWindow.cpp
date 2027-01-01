@@ -37,7 +37,7 @@ StreamWindow::StreamWindow(Window *mainWindow, const QString &channelLogin)
     splitter->addWidget(watchView);
     splitter->setStretchFactor(0, 0);
     splitter->setStretchFactor(1, 1);
-    splitter->setSizes({240, 860});
+    splitter->setSizes({280, 820});
 
     auto *layout = new QVBoxLayout(this->getLayoutContainer());
     layout->setContentsMargins(0, 0, 0, 0);

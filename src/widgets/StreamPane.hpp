@@ -20,6 +20,8 @@ class QToolButton;
 
 namespace chatterino {
 
+class StreamTitleLabel;
+
 /// Plays a Twitch stream inside of this widget.
 ///
 /// Streamlink downloads the stream and pipes it to mpv, which renders into a
@@ -80,7 +82,11 @@ private:
     /// Changes the volume because of a turned mouse wheel
     void scrollVolume(int angleDelta);
     void readPlayerMessages();
+    void updateIcons();
     void updateMuted();
+    void updateTitle();
+    /// Requests the stream's title and start time
+    void loadStreamInfo();
     /// Reads the available and opened quality from Streamlink's log
     void updateQualities();
     /// Ends both processes without showing a message
@@ -107,6 +113,11 @@ private:
     QPointer<QProcess> mpv_;
     QLocalSocket *ipc_;
     QTimer *ipcTimer_;
+    /// Updates the title and uptime
+    QTimer *infoTimer_;
+
+    QString streamTitle_;
+    QString streamStartedAt_;
 
     struct {
         QStackedLayout *stack;
@@ -114,7 +125,7 @@ private:
         QWidget *messagePage;
         QLabel *message;
         QToolButton *openBrowser;
-        QLabel *title;
+        StreamTitleLabel *title;
         QComboBox *quality;
         QToolButton *list;
         QToolButton *newWindow;

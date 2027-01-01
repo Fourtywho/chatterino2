@@ -9,6 +9,7 @@
 #include "controllers/accounts/AccountController.hpp"
 #include "providers/twitch/TwitchAccount.hpp"
 #include "providers/twitch/TwitchIrcServer.hpp"
+#include "singletons/Fonts.hpp"
 #include "singletons/Settings.hpp"
 #include "util/Clipboard.hpp"
 #include "util/CustomPlayer.hpp"
@@ -24,6 +25,7 @@
 #include "widgets/Window.hpp"
 
 #include <QAbstractItemView>
+#include <QApplication>
 #include <QBoxLayout>
 #include <QCheckBox>
 #include <QDateTime>
@@ -34,10 +36,12 @@
 #include <QLineEdit>
 #include <QLocale>
 #include <QMenu>
+#include <QPainter>
 #include <QPointer>
 #include <QSet>
 #include <QSortFilterProxyModel>
 #include <QStandardItemModel>
+#include <QStyledItemDelegate>
 #include <QTableView>
 #include <QTimer>
 #include <QUrl>
@@ -83,6 +87,8 @@ namespace {
 constexpr auto CHANNEL_LOGIN_ROLE = Qt::UserRole;
 constexpr auto SORT_ROLE = Qt::UserRole + 1;
 constexpr auto LIVE_ROLE = Qt::UserRole + 2;
+/// Text in the second line of an item
+constexpr auto SECONDARY_ROLE = Qt::UserRole + 3;
 
 // Opening the same stream again within this time is ignored
 constexpr qint64 WATCH_DEBOUNCE_MS = 2000;
@@ -109,31 +115,108 @@ enum class Column : std::uint8_t {
 constexpr std::array SEARCH_COLUMNS{int(Column::Channel), int(Column::Category),
                                     int(Column::Title)};
 
-qint64 uptimeSeconds(const QString &startedAt)
+/// Short form for the narrow sidebar, e.g. "1.2K"
+QString formatViewers(int viewers)
 {
-    const auto started = QDateTime::fromString(startedAt, Qt::ISODate);
-    if (!started.isValid())
+    if (viewers < 1000)
     {
-        return -1;
+        return QString::number(viewers);
     }
-
-    return started.secsTo(QDateTime::currentDateTimeUtc());
-}
-
-QString formatUptime(const QString &startedAt)
-{
-    const auto seconds = uptimeSeconds(startedAt);
-    if (seconds < 0)
-    {
-        return {};
-    }
-
-    const auto hours = seconds / 3600;
-    const auto minutes = (seconds % 3600) / 60;
-    return QStringLiteral("%1h %2m").arg(hours).arg(minutes);
+    // Whole numbers don't need a decimal place
+    const int decimals = viewers < 100'000 && viewers % 1000 >= 50 ? 1 : 0;
+    return QLocale().toString(viewers / 1000.0, 'f', decimals) + 'K';
 }
 
 }  // namespace
+
+/// Draws items with two lines and an optional icon, e.g. the channel's avatar, its
+/// name and below that its category
+class ChannelDelegate final : public QStyledItemDelegate
+{
+public:
+    explicit ChannelDelegate(QObject *parent)
+        : QStyledItemDelegate(parent)
+    {
+    }
+
+    /// Font for the second line
+    void setSecondaryFont(const QFont &font)
+    {
+        this->secondaryFont = font;
+    }
+
+    void paint(QPainter *painter, const QStyleOptionViewItem &option,
+               const QModelIndex &index) const override
+    {
+        QStyleOptionViewItem opt(option);
+        this->initStyleOption(&opt, index);
+
+        // Let the style draw the background and the selection
+        const auto name = opt.text;
+        const auto avatar = opt.icon;
+        opt.text.clear();
+        opt.icon = {};
+        const auto *style = opt.widget->style();
+        style->drawControl(QStyle::CE_ItemViewItem, &opt, painter, opt.widget);
+
+        painter->save();
+
+        constexpr int margin = 4;
+        auto rect = opt.rect.adjusted(margin, 0, -margin, 0);
+        if (!avatar.isNull())
+        {
+            const QRect avatarRect(
+                QPoint(rect.left(),
+                       rect.center().y() - opt.decorationSize.height() / 2),
+                opt.decorationSize);
+            avatar.paint(painter, avatarRect);
+            rect.setLeft(avatarRect.right() + 2 * margin);
+        }
+
+        const bool selected = opt.state.testFlag(QStyle::State_Selected);
+        auto color = opt.palette.color(selected ? QPalette::HighlightedText
+                                                : QPalette::Text);
+
+        const QFontMetrics nameMetrics(opt.font);
+        const QFontMetrics secondaryMetrics(this->secondaryFont);
+        const int height = nameMetrics.height() + secondaryMetrics.height();
+        const int top = rect.center().y() - height / 2;
+
+        painter->setPen(color);
+        painter->setFont(opt.font);
+        painter->drawText(
+            QRect(rect.left(), top, rect.width(), nameMetrics.height()),
+            Qt::AlignLeft | Qt::AlignVCenter,
+            nameMetrics.elidedText(name, Qt::ElideRight, rect.width()));
+
+        const auto secondary =
+            secondaryMetrics.elidedText(index.data(SECONDARY_ROLE).toString(),
+                                        Qt::ElideRight, rect.width());
+
+        color.setAlphaF(color.alphaF() * 0.7F);
+        painter->setPen(color);
+        painter->setFont(this->secondaryFont);
+        painter->drawText(QRect(rect.left(), top + nameMetrics.height(),
+                                rect.width(), secondaryMetrics.height()),
+                          Qt::AlignLeft | Qt::AlignVCenter, secondary);
+
+        painter->restore();
+    }
+
+    QSize sizeHint(const QStyleOptionViewItem &option,
+                   const QModelIndex &index) const override
+    {
+        auto size = QStyledItemDelegate::sizeHint(option, index);
+        const auto secondaryWidth =
+            QFontMetrics(this->secondaryFont)
+                .horizontalAdvance(index.data(SECONDARY_ROLE).toString());
+        size.setWidth(std::max(size.width(), secondaryWidth + 12));
+        return size;
+    }
+
+private:
+    QFont secondaryFont;
+};
 
 class ChannelListFilterModel final : public QSortFilterProxyModel
 {
@@ -282,6 +365,17 @@ ChannelList::ChannelList(Source source, Window *window, WatchView *watchView, QW
         this->ui.list->hideColumn(int(Column::Uptime));
         this->ui.list->hideColumn(int(Column::Category));
         this->ui.list->hideColumn(int(Column::Title));
+        this->delegate = new ChannelDelegate(this);
+        this->ui.list->setItemDelegateForColumn(int(Column::Channel),
+                                                this->delegate);
+        this->ui.list->setItemDelegateForColumn(int(Column::Viewers),
+                                                this->delegate);
+        this->signalHolder_.managedConnect(getApp()->getFonts()->fontChanged,
+                                           [this] {
+                                               this->updateFonts();
+                                           });
+        this->updateFonts();
+
         // These are provided by the sidebar or don't make sense there
         this->ui.search->hide();
         this->ui.clickToWatch->hide();
@@ -402,6 +496,50 @@ ChannelList::ChannelList(Source source, Window *window, WatchView *watchView, QW
     }
 
     this->load();
+}
+
+void ChannelList::scaleChangedEvent(float scale)
+{
+    BaseWidget::scaleChangedEvent(scale);
+    this->updateFonts();
+}
+
+void ChannelList::updateFonts()
+{
+    if (this->delegate == nullptr)
+    {
+        return;
+    }
+
+    auto *fonts = getApp()->getFonts();
+    // Names are a bit larger than chat, the line below is a bit smaller
+    auto font = fonts->getFont(FontStyle::ChatMedium, this->scale());
+    auto secondaryFont = font;
+    secondaryFont.setPointSizeF(
+        std::max(font.pointSizeF() - this->scale(), 1.0));
+    font.setPointSizeF(font.pointSizeF() + this->scale());
+
+    this->ui.list->setFont(font);
+    // Setting the attributes explicitly prevents inheriting them from the list
+    auto headerFont = QApplication::font();
+    headerFont.setFamily(headerFont.family());
+    headerFont.setPointSizeF(headerFont.pointSizeF());
+    this->ui.list->horizontalHeader()->setFont(headerFont);
+    this->delegate->setSecondaryFont(secondaryFont);
+
+    // The avatar is as tall as both lines
+    const int textHeight =
+        QFontMetrics(font).height() + QFontMetrics(secondaryFont).height();
+    this->ui.list->setIconSize({textHeight, textHeight});
+    this->ui.list->verticalHeader()->setSectionResizeMode(QHeaderView::Fixed);
+    this->ui.list->verticalHeader()->setMinimumSectionSize(1);
+    this->ui.list->verticalHeader()->setDefaultSectionSize(
+        textHeight + int(8 * this->scale()));
+    // The header doesn't notice that the delegate's size hint changed. Setting
+    // the mode again recalculates the sizes of all columns.
+    this->ui.list->horizontalHeader()->setSectionResizeMode(
+        int(Column::Viewers), QHeaderView::ResizeToContents);
+    this->ui.list->viewport()->update();
 }
 
 void ChannelList::focusSearch()
@@ -852,13 +990,16 @@ void ChannelList::updateList()
         if (stream != nullptr)
         {
             columns[int(Column::Viewers)] =
-                localizeNumbers(stream->viewerCount);
-            columns[int(Column::Uptime)] = formatUptime(stream->startedAt);
+                this->compact ? formatViewers(stream->viewerCount)
+                              : localizeNumbers(stream->viewerCount);
+            columns[int(Column::Uptime)] =
+                formatStreamUptime(stream->startedAt);
             columns[int(Column::Category)] = stream->gameName;
             columns[int(Column::Title)] = stream->title;
 
             sortValues[int(Column::Viewers)] = stream->viewerCount;
-            sortValues[int(Column::Uptime)] = uptimeSeconds(stream->startedAt);
+            sortValues[int(Column::Uptime)] =
+                streamUptimeSeconds(stream->startedAt);
             sortValues[int(Column::Category)] = stream->gameName.toCaseFolded();
             sortValues[int(Column::Title)] = stream->title.toCaseFolded();
         }
@@ -921,6 +1062,11 @@ void ChannelList::updateList()
             first->setIcon(avatar);
         }
         first->setData(stream != nullptr, LIVE_ROLE);
+        first->setData(
+            stream == nullptr ? QString("Offline") : stream->gameName,
+            SECONDARY_ROLE);
+        this->ui.model->item(row, int(Column::Viewers))
+            ->setData(columns[int(Column::Uptime)], SECONDARY_ROLE);
     }
 
     for (int row = this->ui.model->rowCount() - 1; row >= 0; --row)
