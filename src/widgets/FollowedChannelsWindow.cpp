@@ -26,6 +26,7 @@
 #include <QDateTime>
 #include <QDesktopServices>
 #include <QHash>
+#include <QHBoxLayout>
 #include <QHeaderView>
 #include <QLabel>
 #include <QLineEdit>
@@ -53,6 +54,9 @@ constexpr auto CHANNEL_LOGIN_ROLE = Qt::UserRole;
 constexpr auto SORT_ROLE = Qt::UserRole + 1;
 constexpr auto CHANNEL_ID_ROLE = Qt::UserRole + 2;
 constexpr auto LIVE_ROLE = Qt::UserRole + 3;
+
+// Opening the same stream again within this time is ignored
+constexpr qint64 WATCH_DEBOUNCE_MS = 2000;
 
 enum class Column : std::uint8_t {
     Channel,
@@ -186,6 +190,8 @@ FollowedChannelsWindow::FollowedChannelsWindow(Window *parent)
     , ui{
           .search = new QLineEdit(this),
           .showOffline = new QCheckBox("Show offline channels", this),
+          .clickToWatch = new QCheckBox("Click opens chat + Streamlink", this),
+          .openOnStartup = new QCheckBox("Open on startup", this),
           .status = new QLabel(this),
           .model = new QStandardItemModel(this),
           .proxyModel = new FollowedChannelsFilterModel(this),
@@ -200,7 +206,16 @@ FollowedChannelsWindow::FollowedChannelsWindow(Window *parent)
     this->resize(int(750 * this->scale()), int(450 * this->scale()));
 
     this->ui.search->setPlaceholderText("Search channels");
-    this->ui.showOffline->setChecked(true);
+    this->ui.showOffline->setChecked(
+        getSettings()->followedChannelsShowOffline);
+    this->ui.proxyModel->setShowOffline(this->ui.showOffline->isChecked());
+    this->ui.clickToWatch->setChecked(
+        getSettings()->followedChannelsClickToWatch);
+    this->ui.clickToWatch->setToolTip(
+        "Click a live channel to show its chat and open the stream in "
+        "Streamlink");
+    this->ui.openOnStartup->setChecked(
+        getSettings()->followedChannelsOpenOnStartup);
 
     this->ui.model->setColumnCount(int(Column::Count));
     this->ui.model->setHorizontalHeaderLabels(
@@ -226,7 +241,12 @@ FollowedChannelsWindow::FollowedChannelsWindow(Window *parent)
 
     auto *layout = new QVBoxLayout(this->getLayoutContainer());
     layout->addWidget(this->ui.search);
-    layout->addWidget(this->ui.showOffline);
+    auto *options = new QHBoxLayout;
+    options->addWidget(this->ui.clickToWatch);
+    options->addWidget(this->ui.showOffline);
+    options->addWidget(this->ui.openOnStartup);
+    options->addStretch(1);
+    layout->addLayout(options);
     layout->addWidget(this->ui.status);
     layout->addWidget(this->ui.list);
 
@@ -237,15 +257,47 @@ FollowedChannelsWindow::FollowedChannelsWindow(Window *parent)
                      });
     QObject::connect(this->ui.showOffline, &QCheckBox::toggled, this,
                      [this](bool showOffline) {
+                         getSettings()->followedChannelsShowOffline =
+                             showOffline;
                          this->ui.proxyModel->setShowOffline(showOffline);
                          this->updateStatus();
                      });
+    QObject::connect(this->ui.clickToWatch, &QCheckBox::toggled, this,
+                     [](bool checked) {
+                         getSettings()->followedChannelsClickToWatch = checked;
+                     });
+    QObject::connect(this->ui.openOnStartup, &QCheckBox::toggled, this,
+                     [](bool checked) {
+                         getSettings()->followedChannelsOpenOnStartup = checked;
+                     });
+    QObject::connect(
+        this->ui.list, &QAbstractItemView::clicked, this,
+        [this](const QModelIndex &index) {
+            const auto channel = index.siblingAtColumn(int(Column::Channel));
+            if (getSettings()->followedChannelsClickToWatch &&
+                channel.data(LIVE_ROLE).toBool())
+            {
+                this->watchChannel(channel.data(CHANNEL_LOGIN_ROLE).toString());
+            }
+        });
     QObject::connect(this->ui.list, &QAbstractItemView::activated, this,
                      [this](const QModelIndex &index) {
-                         this->openChannelInNewTab(
-                             index.sibling(index.row(), int(Column::Channel))
-                                 .data(CHANNEL_LOGIN_ROLE)
-                                 .toString());
+                         const auto channel =
+                             index.siblingAtColumn(int(Column::Channel));
+                         const auto login =
+                             channel.data(CHANNEL_LOGIN_ROLE).toString();
+                         if (!getSettings()->followedChannelsClickToWatch)
+                         {
+                             this->openChannelInNewTab(login);
+                         }
+                         else if (channel.data(LIVE_ROLE).toBool())
+                         {
+                             this->watchChannel(login);
+                         }
+                         else
+                         {
+                             this->showChat(login);
+                         }
                      });
     QObject::connect(this->ui.list, &QTableView::customContextMenuRequested,
                      this, &FollowedChannelsWindow::showContextMenu);
@@ -601,6 +653,60 @@ void FollowedChannelsWindow::openChannelInNewSplit(const QString &channelLogin)
         ->setChannel(getApp()->getTwitch()->getOrAddChannel(channelLogin));
 }
 
+void FollowedChannelsWindow::showChat(const QString &channelLogin)
+{
+    if (channelLogin.isEmpty())
+    {
+        return;
+    }
+
+    auto &notebook = this->window->getNotebook();
+    for (int i = 0; i < notebook.getPageCount(); ++i)
+    {
+        auto *page = dynamic_cast<SplitContainer *>(notebook.getPageAt(i));
+        if (page == nullptr)
+        {
+            continue;
+        }
+
+        for (auto *split : page->getSplits())
+        {
+            const auto channel = split->getChannel();
+            if (channel->getType() == Channel::Type::Twitch &&
+                channel->getName().compare(channelLogin, Qt::CaseInsensitive) ==
+                    0)
+            {
+                notebook.select(page);
+                page->setSelected(split);
+                return;
+            }
+        }
+    }
+
+    this->openChannelInNewTab(channelLogin);
+}
+
+void FollowedChannelsWindow::watchChannel(const QString &channelLogin)
+{
+    if (channelLogin.isEmpty())
+    {
+        return;
+    }
+
+    this->showChat(channelLogin);
+
+    if (this->lastWatchedChannel == channelLogin &&
+        this->lastWatchedTimer.isValid() &&
+        !this->lastWatchedTimer.hasExpired(WATCH_DEBOUNCE_MS))
+    {
+        return;
+    }
+    this->lastWatchedChannel = channelLogin;
+    this->lastWatchedTimer.start();
+
+    openStreamlinkForChannelOrUrl(channelLogin);
+}
+
 QString FollowedChannelsWindow::selectedChannel() const
 {
     const auto index = this->ui.list->currentIndex();
@@ -640,6 +746,9 @@ void FollowedChannelsWindow::showContextMenu(QPoint position)
     });
     menu->addSeparator();
 
+    menu->addAction("Open chat + &Streamlink", this, [this, channel] {
+        this->watchChannel(channel);
+    });
     menu->addAction("Open in &new split", this, [this, channel] {
         this->openChannelInNewSplit(channel);
     });

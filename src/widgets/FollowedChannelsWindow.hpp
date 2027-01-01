@@ -8,6 +8,8 @@
 #include "util/CancellationToken.hpp"
 #include "widgets/BasePopup.hpp"
 
+#include <QElapsedTimer>
+
 #include <map>
 
 class QCheckBox;
@@ -40,12 +42,19 @@ private:
     void updateStatus();
     void openChannelInNewTab(const QString &channelLogin);
     void openChannelInNewSplit(const QString &channelLogin);
+    /// Selects the channel's chat if it's already open in the parent window,
+    /// otherwise opens it in a new tab.
+    void showChat(const QString &channelLogin);
+    /// Shows the channel's chat and opens its stream in Streamlink.
+    void watchChannel(const QString &channelLogin);
     void showContextMenu(QPoint position);
     QString selectedChannel() const;
 
     struct {
         QLineEdit *search;
         QCheckBox *showOffline;
+        QCheckBox *clickToWatch;
+        QCheckBox *openOnStartup;
         QLabel *status;
         QStandardItemModel *model;
         FollowedChannelsFilterModel *proxyModel;
@@ -56,6 +65,11 @@ private:
     QTimer *refreshTimer{};
     // Refresh the complete followed-channel list every five minutes
     QTimer *followedChannelsRefreshTimer{};
+
+    // The stream most recently opened by watchChannel. Used to make sure a
+    // double click doesn't open the same stream twice.
+    QString lastWatchedChannel;
+    QElapsedTimer lastWatchedTimer;
 
     // Open tabs and splits in the window that opened this popup
     Window *window{};

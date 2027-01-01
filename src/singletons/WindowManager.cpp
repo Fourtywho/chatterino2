@@ -37,6 +37,7 @@
 #include <QMessageBox>
 #include <QSaveFile>
 #include <QScreen>
+#include <QTimer>
 
 #include <chrono>
 #include <optional>
@@ -524,6 +525,16 @@ void WindowManager::initialize()
         {
             this->mainWindow_->hide();
         }
+    }
+
+    if (getSettings()->followedChannelsOpenOnStartup &&
+        !this->appArgs.isAnyEmbed())
+    {
+        // Wait until the event loop runs, so that the main window is shown and
+        // the current account is loaded
+        QTimer::singleShot(0, this->mainWindow_, [window = this->mainWindow_] {
+            window->showFollowedChannels();
+        });
     }
 }
 

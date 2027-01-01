@@ -672,6 +672,14 @@ public:
     BoolSetting openLinksIncognito = {"/misc/openLinksIncognito", 0};
     BoolSetting openStreamsIncognito = {"/misc/openStreamsIncognito", true};
 
+    /// Followed channels window
+    BoolSetting followedChannelsClickToWatch = {
+        "/misc/followedChannels/clickToWatch", true};
+    BoolSetting followedChannelsShowOffline = {
+        "/misc/followedChannels/showOffline", false};
+    BoolSetting followedChannelsOpenOnStartup = {
+        "/misc/followedChannels/openOnStartup", false};
+
     EnumSetting<ThumbnailPreviewMode> emotesTooltipPreview = {
         "/misc/emotesTooltipPreview",
         ThumbnailPreviewMode::AlwaysShow,
