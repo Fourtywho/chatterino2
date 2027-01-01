@@ -38,8 +38,6 @@ public:
     WindowType getType();
     SplitNotebook &getNotebook();
     void showFollowedChannels();
-    /// Returns nullptr if this window doesn't use the watch layout
-    WatchView *getWatchView() const;
     /// Makes sure the notebook is visible if this window uses the watch layout
     void showTabs();
 

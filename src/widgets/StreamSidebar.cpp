@@ -14,7 +14,8 @@
 
 namespace chatterino {
 
-StreamSidebar::StreamSidebar(Window *window, QWidget *parent)
+StreamSidebar::StreamSidebar(Window *window, WatchView *watchView,
+                             QWidget *parent)
     : BaseWidget(parent)
     , search(new QLineEdit)
 {
@@ -34,14 +35,15 @@ StreamSidebar::StreamSidebar(Window *window, QWidget *parent)
           std::pair{Source::Watchlist, "Watchlist"},
           std::pair{Source::Discover, "Discover"}})
     {
-        auto *list = new ChannelList(source, window, tabs, true);
+        auto *list = new ChannelList(source, window, watchView, tabs, true);
         tabs->addTab(list, name);
         this->lists.push_back(list);
     }
     splitter->addWidget(tabs);
 
     auto *results = new QWidget;
-    auto *resultsList = new ChannelList(Source::Search, window, results, true);
+    auto *resultsList =
+        new ChannelList(Source::Search, window, watchView, results, true);
     this->lists.push_back(resultsList);
     auto *resultsLayout = new QVBoxLayout(results);
     resultsLayout->setContentsMargins(0, 4, 0, 0);

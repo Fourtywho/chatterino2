@@ -13,6 +13,7 @@ class QLineEdit;
 namespace chatterino {
 
 class ChannelList;
+class WatchView;
 class Window;
 
 /// Tabs with followed channels, the watchlist and suggestions as well as a
@@ -22,7 +23,7 @@ class StreamSidebar : public BaseWidget
     Q_OBJECT
 
 public:
-    StreamSidebar(Window *window, QWidget *parent);
+    StreamSidebar(Window *window, WatchView *watchView, QWidget *parent);
 
     void focusSearch();
 

@@ -15,9 +15,11 @@
 #include "util/Helpers.hpp"
 #include "util/IncognitoBrowser.hpp"
 #include "util/StreamLink.hpp"
+#include "widgets/helper/AvatarLoader.hpp"
 #include "widgets/Notebook.hpp"
 #include "widgets/splits/Split.hpp"
 #include "widgets/splits/SplitContainer.hpp"
+#include "widgets/StreamWindow.hpp"
 #include "widgets/WatchView.hpp"
 #include "widgets/Window.hpp"
 
@@ -86,6 +88,8 @@ constexpr auto LIVE_ROLE = Qt::UserRole + 2;
 constexpr qint64 WATCH_DEBOUNCE_MS = 2000;
 
 constexpr std::chrono::milliseconds SEARCH_DELAY{400};
+
+constexpr int AVATAR_SIZE = 24;
 
 // Limit by Twitch
 constexpr qsizetype MAX_LOGINS_PER_REQUEST = 100;
@@ -217,8 +221,7 @@ private:
     bool showOffline{true};
 };
 
-ChannelList::ChannelList(Source source, Window *window, QWidget *parent,
-                         bool compact)
+ChannelList::ChannelList(Source source, Window *window, WatchView *watchView, QWidget *parent, bool compact)
     : BaseWidget(parent)
     , ui{
           .search = new QLineEdit(this),
@@ -236,6 +239,7 @@ ChannelList::ChannelList(Source source, Window *window, QWidget *parent,
     , channelsRefreshTimer(new QTimer(this))
     , searchTimer(new QTimer(this))
     , window(window)
+    , watchView(watchView)
 {
     this->ui.search->setPlaceholderText("Search channels");
     this->ui.showOffline->setChecked(
@@ -262,6 +266,9 @@ ChannelList::ChannelList(Source source, Window *window, QWidget *parent,
     this->ui.list->setSelectionBehavior(QAbstractItemView::SelectRows);
     this->ui.list->setSelectionMode(QAbstractItemView::SingleSelection);
     this->ui.list->setShowGrid(false);
+    this->ui.list->setIconSize({AVATAR_SIZE, AVATAR_SIZE});
+    QObject::connect(&AvatarLoader::instance(), &AvatarLoader::loaded, this,
+                     &ChannelList::updateAvatar);
     this->ui.list->setSortingEnabled(true);
     this->ui.list->sortByColumn(int(Column::Viewers), Qt::DescendingOrder);
     this->ui.list->setContextMenuPolicy(Qt::CustomContextMenu);
@@ -313,7 +320,8 @@ ChannelList::ChannelList(Source source, Window *window, QWidget *parent,
                          getSettings()->followedChannelsShowOffline =
                              showOffline;
                          this->ui.proxyModel->setShowOffline(showOffline);
-                         this->updateStatus();
+                         // Offline channels might not have an avatar yet
+                         this->updateList();
                      });
     QObject::connect(this->ui.clickToWatch, &QCheckBox::toggled, this,
                      [](bool checked) {
@@ -900,6 +908,18 @@ void ChannelList::updateList()
 
         auto *first = this->ui.model->item(row, int(Column::Channel));
         first->setData(entry.id, CHANNEL_LOGIN_ROLE);
+        // Don't load hundreds of avatars that aren't shown
+        if (stream != nullptr || this->showsOffline())
+        {
+            auto avatar = AvatarLoader::instance().get(entry.id);
+            if (avatar.isNull())
+            {
+                // Align the name with other channels
+                avatar = QPixmap(AVATAR_SIZE, AVATAR_SIZE);
+                avatar.fill(Qt::transparent);
+            }
+            first->setIcon(avatar);
+        }
         first->setData(stream != nullptr, LIVE_ROLE);
     }
 
@@ -914,6 +934,19 @@ void ChannelList::updateList()
     }
 
     this->updateStatus();
+}
+
+void ChannelList::updateAvatar(const QString &login, const QPixmap &avatar)
+{
+    for (int row = 0; row < this->ui.model->rowCount(); ++row)
+    {
+        auto *item = this->ui.model->item(row, int(Column::Channel));
+        if (item->data(CHANNEL_LOGIN_ROLE).toString() == login)
+        {
+            item->setIcon(avatar);
+            return;
+        }
+    }
 }
 
 void ChannelList::updateStatus()
@@ -1040,9 +1073,9 @@ void ChannelList::watchChannel(const QString &channelLogin)
         return;
     }
 
-    if (auto *watchView = this->window->getWatchView())
+    if (this->watchView != nullptr)
     {
-        watchView->watch(channelLogin);
+        this->watchView->watch(channelLogin);
         return;
     }
 
@@ -1088,12 +1121,14 @@ void ChannelList::showContextMenu(QPoint position)
     menu->addAction("&Watch", this, [this, channel] {
         this->watchChannel(channel);
     });
-    if (auto *watchView = this->window->getWatchView())
+    if (this->watchView != nullptr)
     {
-        menu->addAction("Add as s&econd stream", watchView,
-                        [watchView, channel] {
-                            watchView->watchSecond(channel);
-                        });
+        menu->addAction("Add as s&econd stream", this, [this, channel] {
+            this->watchView->watchSecond(channel);
+        });
+        menu->addAction("Watch in new w&indow", this, [this, channel] {
+            StreamWindow::open(this->window, channel);
+        });
     }
     if (watchlist::get().contains(channel, Qt::CaseInsensitive))
     {

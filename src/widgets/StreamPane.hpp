@@ -45,29 +45,38 @@ public:
 
     bool isMuted() const;
     void setMuted(bool muted);
+    /// Unmutes this stream and mutes the streams in all other panes
+    void listen();
 
     struct Buttons {
-        /// Buttons to toggle parts of the window
+        /// Buttons for the whole window
         bool window;
+        bool tabs;
         bool close;
     };
     void setButtons(Buttons buttons);
 
-    /// The user unmuted this stream
-    Q_SIGNAL void unmuted();
     Q_SIGNAL void closeRequested();
+    Q_SIGNAL void newWindowRequested();
     Q_SIGNAL void toggleSidebarRequested();
     Q_SIGNAL void toggleTabsRequested();
     Q_SIGNAL void toggleChatRequested();
 
+protected:
+    void wheelEvent(QWheelEvent *event) override;
+    bool eventFilter(QObject *object, QEvent *event) override;
+
 private:
     void themeChangedEvent() override;
+    /// Changes the volume because of a turned mouse wheel
+    void scrollVolume(int angleDelta);
+    void readPlayerMessages();
     void updateMuted();
     /// Reads the available and opened quality from Streamlink's log
     void updateQualities();
     /// Ends both processes without showing a message
     void stopProcesses();
-    void showMessage(const QString &message);
+    void showMessage(const QString &message, bool showBrowserButton = false);
     void sendCommand(const QJsonArray &command);
     void connectToPlayer();
 
@@ -76,6 +85,10 @@ private:
     /// Quality selected by the user. Empty to use the one from the settings.
     QString quality_;
     bool muted_ = false;
+    /// Part of a mouse wheel step that hasn't been used yet. High resolution
+    /// mice and touchpads send fractions of a step.
+    int wheelDelta_ = 0;
+    bool scrollingVolume_ = false;
     /// End of Streamlink's log for the current stream
     QString log_;
 
@@ -87,10 +100,13 @@ private:
     struct {
         QStackedLayout *stack;
         QWidget *video;
+        QWidget *messagePage;
         QLabel *message;
+        QToolButton *openBrowser;
         QLabel *title;
         QComboBox *quality;
         QToolButton *list;
+        QToolButton *newWindow;
         QToolButton *tabs;
         QToolButton *close;
         QToolButton *reload;

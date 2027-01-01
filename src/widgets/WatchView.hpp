@@ -14,6 +14,7 @@ namespace chatterino {
 
 class Split;
 class StreamPane;
+class Window;
 
 /// One or two streams stacked on top of each other, each with its chat on the
 /// right. These chats aren't part of the window's tabs.
@@ -22,13 +23,18 @@ class WatchView : public BaseWidget
     Q_OBJECT
 
 public:
-    explicit WatchView(QWidget *parent);
+    /// @param mainWindow New windows are opened for this window
+    /// @param hasTabs Show a button to toggle the window's tabs
+    WatchView(Window *mainWindow, bool hasTabs, QWidget *parent);
 
     /// Show this channel in the first row
     void watch(const QString &channelLogin);
     /// Show this channel in the second row, adding it if necessary
     void watchSecond(const QString &channelLogin);
 
+    void stopAll();
+
+    Q_SIGNAL void channelsChanged(const QStringList &channels);
     Q_SIGNAL void toggleSidebarRequested();
     Q_SIGNAL void toggleTabsRequested();
 
@@ -44,12 +50,13 @@ private:
     void addRow();
     void removeRow(StreamPane *player);
     void showIn(size_t index, const QString &channelLogin);
-    /// Only play audio of this stream
-    void listenTo(StreamPane *player);
+    void notifyChannels();
     void updateRows();
     /// Shows or hides the chat of this row
     static void updateChat(const Row &row);
 
+    Window *mainWindow_;
+    bool hasTabs_;
     QSplitter *splitter_;
     std::vector<Row> rows_;
 };

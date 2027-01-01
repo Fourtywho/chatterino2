@@ -9,6 +9,7 @@
 #include "singletons/Settings.hpp"
 #include "widgets/splits/Split.hpp"
 #include "widgets/StreamPane.hpp"
+#include "widgets/StreamWindow.hpp"
 
 #include <QSplitter>
 #include <QVBoxLayout>
@@ -17,8 +18,10 @@
 
 namespace chatterino {
 
-WatchView::WatchView(QWidget *parent)
+WatchView::WatchView(Window *mainWindow, bool hasTabs, QWidget *parent)
     : BaseWidget(parent)
+    , mainWindow_(mainWindow)
+    , hasTabs_(hasTabs)
     , splitter_(new QSplitter(Qt::Vertical))
 {
     this->splitter_->setChildrenCollapsible(false);
@@ -48,7 +51,7 @@ void WatchView::watchSecond(const QString &channelLogin)
     {
         if (row.player->isPlaying() && row.player->channel() == channelLogin)
         {
-            this->listenTo(row.player);
+            row.player->listen();
             return;
         }
     }
@@ -71,7 +74,7 @@ void WatchView::showIn(size_t index, const QString &channelLogin)
         if (row.player->isPlaying() && row.player->channel() == channelLogin)
         {
             // Already watching this. This also handles double clicks.
-            this->listenTo(row.player);
+            row.player->listen();
             return;
         }
     }
@@ -80,14 +83,28 @@ void WatchView::showIn(size_t index, const QString &channelLogin)
     row.chat->setChannel(getApp()->getTwitch()->getOrAddChannel(channelLogin));
     updateChat(row);
     row.player->play(channelLogin);
+    this->notifyChannels();
 }
 
-void WatchView::listenTo(StreamPane *player)
+void WatchView::stopAll()
 {
     for (const auto &row : this->rows_)
     {
-        row.player->setMuted(row.player != player);
+        row.player->stop();
     }
+}
+
+void WatchView::notifyChannels()
+{
+    QStringList channels;
+    for (const auto &row : this->rows_)
+    {
+        if (!row.player->channel().isEmpty())
+        {
+            channels.append(row.player->channel());
+        }
+    }
+    this->channelsChanged(channels);
 }
 
 void WatchView::updateChat(const Row &row)
@@ -147,8 +164,8 @@ void WatchView::addRow()
                      &WatchView::toggleSidebarRequested);
     QObject::connect(player, &StreamPane::toggleTabsRequested, this,
                      &WatchView::toggleTabsRequested);
-    QObject::connect(player, &StreamPane::unmuted, this, [this, player] {
-        this->listenTo(player);
+    QObject::connect(player, &StreamPane::newWindowRequested, this, [this] {
+        StreamWindow::open(this->mainWindow_, {});
     });
     // Wait until the button's click handler is done before deleting the button
     QObject::connect(
@@ -181,9 +198,10 @@ void WatchView::removeRow(StreamPane *player)
     it->splitter->hide();
     it->splitter->deleteLater();
     this->rows_.erase(it);
+    this->notifyChannels();
     if (!wasMuted)
     {
-        this->listenTo(this->rows_.front().player);
+        this->rows_.front().player->listen();
     }
     this->updateRows();
 }
@@ -194,6 +212,7 @@ void WatchView::updateRows()
     {
         this->rows_[i].player->setButtons({
             .window = i == 0,
+            .tabs = i == 0 && this->hasTabs_,
             .close = this->rows_.size() > 1,
         });
     }

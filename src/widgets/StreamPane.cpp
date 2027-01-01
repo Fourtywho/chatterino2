@@ -10,6 +10,7 @@
 #include "util/StreamLink.hpp"
 
 #include <QComboBox>
+#include <QDesktopServices>
 #include <QHBoxLayout>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -23,10 +24,13 @@
 #include <QStandardPaths>
 #include <QTimer>
 #include <QToolButton>
+#include <QUrl>
 #include <QUuid>
 #include <QVBoxLayout>
+#include <QWheelEvent>
 
 #include <algorithm>
+#include <vector>
 
 namespace {
 
@@ -35,6 +39,11 @@ using namespace chatterino;
 constexpr qsizetype MAX_LOG_LENGTH = 2000;
 
 const QString DEFAULT_QUALITY = QStringLiteral("Auto");
+
+const QString WHEEL_MESSAGE = QStringLiteral("chatterino-wheel");
+
+/// Volume change in percent for one step of the mouse wheel
+constexpr int WHEEL_VOLUME_STEP = 5;
 
 const QString MUTED_SLIDER_STYLE = QStringLiteral(R"(
 QSlider::groove:horizontal {
@@ -90,6 +99,13 @@ void dispose(QPointer<QProcess> &process)
     p->kill();
 }
 
+/// Panes of all windows
+std::vector<StreamPane *> &allPanes()
+{
+    static std::vector<StreamPane *> panes;
+    return panes;
+}
+
 }  // namespace
 
 namespace chatterino {
@@ -121,8 +137,18 @@ StreamPane::StreamPane(QWidget *parent)
         button->setFocusPolicy(Qt::NoFocus);
         return button;
     };
+    this->ui_.openBrowser =
+        makeButton("Open in browser", "Open this channel on twitch.tv");
+    this->ui_.openBrowser->hide();
+    QObject::connect(this->ui_.openBrowser, &QToolButton::clicked, this,
+                     [this] {
+                         QDesktopServices::openUrl(
+                             QUrl("https://www.twitch.tv/" + this->channel_));
+                     });
     this->ui_.list = makeButton("List", "Show or hide the channel list");
     this->ui_.tabs = makeButton("Tabs", "Show or hide your regular chat tabs");
+    this->ui_.newWindow =
+        makeButton("New window", "Open another window to watch streams");
     auto *chat = makeButton("Chat", "Show or hide this stream's chat");
     this->ui_.reload = makeButton("Reload", "Restart this stream");
     this->ui_.stop = makeButton("Stop", "Stop this stream");
@@ -162,10 +188,17 @@ StreamPane::StreamPane(QWidget *parent)
     controls->addWidget(this->ui_.volume);
     controls->addWidget(chat);
     controls->addWidget(this->ui_.tabs);
+    controls->addWidget(this->ui_.newWindow);
     controls->addWidget(this->ui_.close);
 
     this->ui_.stack = new QStackedLayout;
-    this->ui_.stack->addWidget(this->ui_.message);
+    this->ui_.messagePage = new QWidget;
+    auto *messageLayout = new QVBoxLayout(this->ui_.messagePage);
+    messageLayout->addStretch(1);
+    messageLayout->addWidget(this->ui_.message);
+    messageLayout->addWidget(this->ui_.openBrowser, 0, Qt::AlignHCenter);
+    messageLayout->addStretch(1);
+    this->ui_.stack->addWidget(this->ui_.messagePage);
     this->ui_.stack->addWidget(this->ui_.video);
 
     auto *layout = new QVBoxLayout(this);
@@ -173,7 +206,7 @@ StreamPane::StreamPane(QWidget *parent)
     layout->setSpacing(0);
     layout->addLayout(this->ui_.stack, 1);
     layout->addLayout(controls);
-    this->setMinimumWidth(480);
+    this->setMinimumWidth(540);
     this->setMinimumHeight(160);
 
     QObject::connect(this->ui_.list, &QToolButton::clicked, this,
@@ -182,6 +215,8 @@ StreamPane::StreamPane(QWidget *parent)
                      &StreamPane::toggleTabsRequested);
     QObject::connect(chat, &QToolButton::clicked, this,
                      &StreamPane::toggleChatRequested);
+    QObject::connect(this->ui_.newWindow, &QToolButton::clicked, this,
+                     &StreamPane::newWindowRequested);
     QObject::connect(this->ui_.close, &QToolButton::clicked, this,
                      &StreamPane::closeRequested);
     // Only emitted if the user selects an item
@@ -199,20 +234,22 @@ StreamPane::StreamPane(QWidget *parent)
     QObject::connect(this->ui_.stop, &QToolButton::clicked, this,
                      &StreamPane::stop);
     QObject::connect(this->ui_.mute, &QToolButton::clicked, this, [this] {
-        this->setMuted(!this->muted_);
-        if (!this->muted_)
+        if (this->muted_)
         {
-            this->unmuted();
+            this->listen();
+        }
+        else
+        {
+            this->setMuted(true);
         }
     });
     QObject::connect(this->ui_.volume, &QSlider::valueChanged, this,
                      [this](int volume) {
                          getSettings()->streamPaneVolume = volume;
                          this->sendCommand({"set_property", "volume", volume});
-                         if (this->muted_)
+                         if (this->muted_ && !this->scrollingVolume_)
                          {
-                             this->setMuted(false);
-                             this->unmuted();
+                             this->listen();
                          }
                      });
 
@@ -221,22 +258,32 @@ StreamPane::StreamPane(QWidget *parent)
                      &StreamPane::connectToPlayer);
     QObject::connect(this->ipc_, &QLocalSocket::connected, this, [this] {
         this->ipcTimer_->stop();
+        // Depending on the platform, either mpv or we get wheel events above
+        // the video. Let mpv forward them.
+        this->sendCommand({"keybind", "WHEEL_UP",
+                           "script-message " + WHEEL_MESSAGE + " 120"});
+        this->sendCommand({"keybind", "WHEEL_DOWN",
+                           "script-message " + WHEEL_MESSAGE + " -120"});
         // These might have been changed while mpv was starting
         this->sendCommand(
             {"set_property", "volume", this->ui_.volume->value()});
         this->sendCommand({"set_property", "mute", this->muted_});
     });
-    QObject::connect(this->ipc_, &QLocalSocket::readyRead, this, [this] {
-        // We don't need the replies, but they have to be consumed
-        this->ipc_->readAll();
-    });
+    QObject::connect(this->ipc_, &QLocalSocket::readyRead, this,
+                     &StreamPane::readPlayerMessages);
+    // These would change their own value instead. Changing the quality by
+    // accident would restart the stream.
+    this->ui_.quality->installEventFilter(this);
+    this->ui_.volume->installEventFilter(this);
 
-    this->setButtons({.window = true, .close = false});
+    this->setButtons({.window = true, .tabs = false, .close = false});
     this->updateMuted();
+    allPanes().push_back(this);
 }
 
 StreamPane::~StreamPane()
 {
+    std::erase(allPanes(), this);
     this->ipc_->disconnect(this);
     // The event loop might not run again, so wait for the processes here
     for (auto *process : {this->mpv_.data(), this->streamlink_.data()})
@@ -272,11 +319,77 @@ void StreamPane::setMuted(bool muted)
     this->updateMuted();
 }
 
+void StreamPane::listen()
+{
+    for (auto *pane : allPanes())
+    {
+        pane->setMuted(pane != this);
+    }
+}
+
 void StreamPane::setButtons(Buttons buttons)
 {
     this->ui_.list->setVisible(buttons.window);
-    this->ui_.tabs->setVisible(buttons.window);
+    this->ui_.newWindow->setVisible(buttons.window);
+    this->ui_.tabs->setVisible(buttons.tabs);
     this->ui_.close->setVisible(buttons.close);
+}
+
+void StreamPane::wheelEvent(QWheelEvent *event)
+{
+    this->scrollVolume(event->angleDelta().y());
+    event->accept();
+}
+
+bool StreamPane::eventFilter(QObject *object, QEvent *event)
+{
+    if (event->type() == QEvent::Wheel)
+    {
+        this->wheelEvent(static_cast<QWheelEvent *>(event));
+        return true;
+    }
+    return BaseWidget::eventFilter(object, event);
+}
+
+void StreamPane::scrollVolume(int angleDelta)
+{
+    this->wheelDelta_ += angleDelta;
+    const int steps = this->wheelDelta_ / QWheelEvent::DefaultDeltasPerStep;
+    if (steps == 0)
+    {
+        return;
+    }
+    this->wheelDelta_ -= steps * QWheelEvent::DefaultDeltasPerStep;
+
+    // Don't unmute the stream, because that would mute the one the user is
+    // listening to
+    this->scrollingVolume_ = true;
+    this->ui_.volume->setValue(this->ui_.volume->value() +
+                               steps * WHEEL_VOLUME_STEP);
+    this->scrollingVolume_ = false;
+    this->sendCommand({"show-text",
+                       QStringLiteral("Volume: %1%%2")
+                           .arg(this->ui_.volume->value())
+                           .arg(this->muted_ ? " (muted)" : ""),
+                       1000});
+}
+
+void StreamPane::readPlayerMessages()
+{
+    while (this->ipc_->canReadLine())
+    {
+        const auto message =
+            QJsonDocument::fromJson(this->ipc_->readLine()).object();
+        if (message["event"].toString() != "client-message")
+        {
+            continue;
+        }
+        const auto args = message["args"].toArray();
+        if (args.at(0).toString() == WHEEL_MESSAGE)
+        {
+            this->scrollVolume(args.at(1).toString().toInt());
+        }
+    }
 }
 
 void StreamPane::themeChangedEvent()
@@ -350,6 +463,16 @@ void StreamPane::play(const QString &channelLogin)
     this->ui_.title->setText(channelLogin);
     this->ui_.reload->setEnabled(true);
 
+    // Only one stream has audio unless the user wants something else
+    const bool otherHasAudio =
+        std::ranges::any_of(allPanes(), [this](const auto *pane) {
+            return pane != this && pane->isPlaying() && !pane->isMuted();
+        });
+    if (otherHasAudio)
+    {
+        this->setMuted(true);
+    }
+
     const auto mpvPath = findMpv();
     if (mpvPath.isEmpty())
     {
@@ -418,8 +541,18 @@ void StreamPane::play(const QString &channelLogin)
     QObject::connect(this->mpv_, &QProcess::finished, this, [this] {
         const auto log = this->log_.trimmed();
         this->stopProcesses();
+        if (log.contains("no_cdm_specified") ||
+            log.contains("DRM", Qt::CaseInsensitive))
+        {
+            this->showMessage(
+                "This stream is copy-protected (DRM), so it only plays in a "
+                "browser.",
+                true);
+            return;
+        }
         this->showMessage("The stream ended or couldn't be played." +
-                          (log.isEmpty() ? QString{} : "\n\n" + log));
+                              (log.isEmpty() ? QString{} : "\n\n" + log),
+                          true);
     });
 
     qCDebug(chatterinoStreamlink)
@@ -445,10 +578,11 @@ void StreamPane::stopProcesses()
     this->ui_.stop->setEnabled(false);
 }
 
-void StreamPane::showMessage(const QString &message)
+void StreamPane::showMessage(const QString &message, bool showBrowserButton)
 {
+    this->ui_.openBrowser->setVisible(showBrowserButton);
     this->ui_.message->setText(message);
-    this->ui_.stack->setCurrentWidget(this->ui_.message);
+    this->ui_.stack->setCurrentWidget(this->ui_.messagePage);
 }
 
 void StreamPane::connectToPlayer()

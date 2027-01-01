@@ -130,11 +130,6 @@ SplitNotebook &Window::getNotebook()
     return *this->notebook_;
 }
 
-WatchView *Window::getWatchView() const
-{
-    return this->watchView_;
-}
-
 void Window::showTabs()
 {
     if (this->watchView_ != nullptr && this->notebook_->isHidden())
@@ -255,8 +250,9 @@ void Window::addLayout()
     {
         this->watchSplitter_ = new QSplitter(Qt::Horizontal, this);
         this->watchSplitter_->setChildrenCollapsible(false);
-        this->sidebar_ = new StreamSidebar(this, this->watchSplitter_);
-        this->watchView_ = new WatchView(this->watchSplitter_);
+        this->watchView_ = new WatchView(this, true, this->watchSplitter_);
+        this->sidebar_ =
+            new StreamSidebar(this, this->watchView_, this->watchSplitter_);
         this->watchSplitter_->addWidget(this->sidebar_);
         this->watchSplitter_->addWidget(this->watchView_);
         this->watchSplitter_->addWidget(this->notebook_);

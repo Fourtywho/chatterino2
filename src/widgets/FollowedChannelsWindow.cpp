@@ -18,7 +18,8 @@ FollowedChannelsWindow::FollowedChannelsWindow(Window *parent)
           {BaseWindow::EnableCustomFrame, BaseWindow::DisableLayoutSave,
            BaseWindow::ClearBuffersOnDpiChange, BaseWindow::BoundsCheckOnShow},
           parent)
-    , list(new ChannelList(ChannelList::Source::Following, parent, this, false))
+    , list(new ChannelList(ChannelList::Source::Following, parent, nullptr,
+                           this, false))
 {
     this->setAttribute(Qt::WA_DeleteOnClose);
     this->setWindowTitle("Followed Channels");

@@ -24,6 +24,7 @@ class QTimer;
 namespace chatterino {
 
 class ChannelListFilterModel;
+class WatchView;
 class Window;
 
 /// Searchable list of channels and their live status
@@ -43,10 +44,14 @@ public:
         Search,
     };
 
+    /// @param window Tabs are opened in this window
+    /// @param watchView Streams are opened here. May be null to use an external
+    ///                  player instead.
     /// @param compact The list is part of the sidebar: Only show the channel and
     ///                viewer columns (the title and category are shown in a
     ///                tooltip) and always watch channels when clicking them.
-    ChannelList(Source source, Window *window, QWidget *parent, bool compact);
+    ChannelList(Source source, Window *window, WatchView *watchView,
+                QWidget *parent, bool compact);
 
     void focusSearch();
     /// Filters this list. For Source::Search, this starts a new search.
@@ -69,6 +74,7 @@ private:
                        const QString &error);
     void updateList();
     void updateStatus();
+    void updateAvatar(const QString &login, const QPixmap &avatar);
     bool showsOffline() const;
     bool clickToWatch() const;
     void openChannelInNewTab(const QString &channelLogin);
@@ -110,6 +116,7 @@ private:
 
     // Open tabs and splits in the window that contains this list
     Window *window{};
+    WatchView *watchView{};
 
     // All of these use the login as the key
 
