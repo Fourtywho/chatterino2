@@ -38,6 +38,8 @@ jobs:
     # However, this means if you need to add a dependency to the build, you'll need to do that
     # in the https://github.com/Chatterino/docker repository first.
     name: "Build Ubuntu in Docker"
+    # This fork is only built for Windows
+    if: github.repository == 'Chatterino/chatterino2'
     runs-on: ubuntu-latest
     container: ${{ matrix.container }}
     strategy:
@@ -151,12 +153,6 @@ jobs:
     strategy:
       matrix:
         include:
-          # macOS
-          - os: macos-26
-            qt-version: 6.11.1
-            force-lto: false
-            skip-artifact: false
-            skip-crashpad: false
           # Windows
           - os: windows-latest
             qt-version: 6.8.3
@@ -205,7 +201,7 @@ jobs:
         uses: Chatterino/install-qt-action@6800beba7ff5121e57b8f30de2d8cf6d7330af00 # v4.5.3
         with:
           cache: true
-          cache-restore-only: ${{ github.ref != 'refs/heads/master' }}
+          cache-restore-only: ${{ github.ref != 'refs/heads/watch-layout' }}
           cache-key-prefix: ${{ runner.os }}-QtCache-${{ matrix.qt-version }}-v2
           modules: qtimageformats
           version: ${{ matrix.qt-version }}
@@ -221,8 +217,8 @@ jobs:
         if: startsWith(matrix.os, 'windows')
         with:
           variant: sccache
-          # only save on the default (master) branch
-          save: ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' }}
+          # only save on the branch of this fork
+          save: ${{ github.ref == 'refs/heads/watch-layout' }}
           key: sccache-build-${{ matrix.os }}-${{ matrix.qt-version }}-${{ matrix.skip-crashpad }}
           restore-keys: |
             sccache-build-${{ matrix.os }}-${{ matrix.qt-version }}
@@ -326,8 +322,7 @@ jobs:
         if: >-
           startsWith(matrix.os, 'windows') &&
           steps.conan-cache.outputs.cache-hit != 'true' &&
-          github.event_name == 'push' &&
-          github.ref == 'refs/heads/master'
+          github.ref == 'refs/heads/watch-layout'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           key: ${{ steps.conan-cache.outputs.cache-primary-key }}
