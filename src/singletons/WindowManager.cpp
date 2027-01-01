@@ -528,7 +528,7 @@ void WindowManager::initialize()
     }
 
     if (getSettings()->followedChannelsOpenOnStartup &&
-        !this->appArgs.isAnyEmbed())
+        !getSettings()->watchLayout && !this->appArgs.isAnyEmbed())
     {
         // Wait until the event loop runs, so that the main window is shown and
         // the current account is loaded

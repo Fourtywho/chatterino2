@@ -27,17 +27,6 @@ namespace {
 
 using namespace chatterino;
 
-QString getStreamlinkPath()
-{
-    if (getSettings()->streamlinkUseCustomPath)
-    {
-        const QString path = getSettings()->streamlinkPath;
-        return path.trimmed() % "/" % STREAMLINK_BINARY_NAME;
-    }
-
-    return STREAMLINK_BINARY_NAME.toString();
-}
-
 void showStreamlinkNotFoundError()
 {
     static auto *msg = new QErrorMessage;
@@ -99,9 +88,75 @@ QProcess *createStreamlinkProcess()
     return p;
 }
 
+struct PreferredQuality {
+    QString quality;
+    QStringList args;
+};
+
+PreferredQuality getPreferredQuality()
+{
+    const auto preferredQuality = getSettings()->preferredQuality.getEnum();
+
+    QStringList args;
+
+    // Quality converted from Chatterino format to Streamlink format
+    QString quality;
+    // Streamlink qualities to exclude
+    QString exclude;
+
+    if (preferredQuality == StreamLinkPreferredQuality::High)
+    {
+        exclude = ">720p30";
+        quality = "high,best";
+    }
+    else if (preferredQuality == StreamLinkPreferredQuality::Medium)
+    {
+        exclude = ">540p30";
+        quality = "medium,best";
+    }
+    else if (preferredQuality == StreamLinkPreferredQuality::Low)
+    {
+        exclude = ">360p30";
+        quality = "low,best";
+    }
+    else if (preferredQuality == StreamLinkPreferredQuality::AudioOnly)
+    {
+        quality = "audio,audio_only";
+    }
+    else
+    {
+        quality = "best";
+    }
+    if (!exclude.isEmpty())
+    {
+        args << "--stream-sorting-excludes" << exclude;
+    }
+
+    return {.quality = quality, .args = args};
+}
+
 }  // namespace
 
 namespace chatterino {
+
+QString getStreamlinkPath()
+{
+    if (getSettings()->streamlinkUseCustomPath)
+    {
+        const QString path = getSettings()->streamlinkPath;
+        return path.trimmed() % "/" % STREAMLINK_BINARY_NAME;
+    }
+
+    return STREAMLINK_BINARY_NAME.toString();
+}
+
+QStringList getStreamlinkArguments(const QString &channelLogin)
+{
+    auto [quality, args] = getPreferredQuality();
+    args << "twitch.tv/" + channelLogin << quality
+         << QProcess::splitCommand(getSettings()->streamlinkOpts.getValue());
+    return args;
+}
 
 void getStreamQualities(const QString &channelURL,
                         std::function<void(QStringList)> cb)
@@ -233,41 +288,7 @@ void openStreamlinkForChannelOrUrl(const QString &channelOrUrl)
         return;
     }
 
-    QStringList args;
-
-    // Quality converted from Chatterino format to Streamlink format
-    QString quality;
-    // Streamlink qualities to exclude
-    QString exclude;
-
-    if (preferredQuality == StreamLinkPreferredQuality::High)
-    {
-        exclude = ">720p30";
-        quality = "high,best";
-    }
-    else if (preferredQuality == StreamLinkPreferredQuality::Medium)
-    {
-        exclude = ">540p30";
-        quality = "medium,best";
-    }
-    else if (preferredQuality == StreamLinkPreferredQuality::Low)
-    {
-        exclude = ">360p30";
-        quality = "low,best";
-    }
-    else if (preferredQuality == StreamLinkPreferredQuality::AudioOnly)
-    {
-        quality = "audio,audio_only";
-    }
-    else
-    {
-        quality = "best";
-    }
-    if (!exclude.isEmpty())
-    {
-        args << "--stream-sorting-excludes" << exclude;
-    }
-
+    const auto [quality, args] = getPreferredQuality();
     openStreamlink(url, quality, args);
 }
 

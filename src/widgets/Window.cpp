@@ -30,12 +30,14 @@
 #include "widgets/dialogs/switcher/QuickSwitcherPopup.hpp"
 #include "widgets/dialogs/UpdateDialog.hpp"
 #include "widgets/dialogs/WelcomeDialog.hpp"
+#include "widgets/FollowedChannelsList.hpp"
 #include "widgets/FollowedChannelsWindow.hpp"
 #include "widgets/helper/NotebookTab.hpp"
 #include "widgets/Notebook.hpp"
 #include "widgets/splits/ClosedSplits.hpp"
 #include "widgets/splits/Split.hpp"
 #include "widgets/splits/SplitContainer.hpp"
+#include "widgets/StreamPane.hpp"
 
 #ifndef NDEBUG
 #    include "providers/twitch/PubSubManager.hpp"
@@ -51,6 +53,7 @@
 #include <QMenuBar>
 #include <QObject>
 #include <QPalette>
+#include <QSplitter>
 #include <QStandardItemModel>
 #include <QVBoxLayout>
 
@@ -79,7 +82,9 @@ Window::Window(WindowType type, QWidget *parent)
 
     if (type == WindowType::Main)
     {
-        this->resize(int(600 * this->scale()), int(500 * this->scale()));
+        this->resize(
+            int((this->watchSplitter_ == nullptr ? 600 : 1200) * this->scale()),
+            int((this->watchSplitter_ == nullptr ? 500 : 640) * this->scale()));
 #ifdef Q_OS_LINUX
         if (this->theme->window.background.alpha() != 255)
         {
@@ -123,8 +128,25 @@ SplitNotebook &Window::getNotebook()
     return *this->notebook_;
 }
 
+bool Window::playInStreamPane(const QString &channelLogin)
+{
+    if (this->streamPane_ == nullptr)
+    {
+        return false;
+    }
+    this->streamPane_->play(channelLogin);
+    return true;
+}
+
 void Window::showFollowedChannels()
 {
+    if (this->followedChannels_ != nullptr)
+    {
+        this->followedChannels_->show();
+        this->followedChannels_->focusSearch();
+        return;
+    }
+
     auto *window = this->findChild<FollowedChannelsWindow *>();
     if (window == nullptr)
     {
@@ -216,7 +238,44 @@ void Window::addLayout()
 {
     auto *layout = new QVBoxLayout();
 
-    layout->addWidget(this->notebook_);
+    if (this->type_ == WindowType::Main && getSettings()->watchLayout &&
+        !getApp()->getArgs().isAnyEmbed())
+    {
+        this->watchSplitter_ = new QSplitter(Qt::Horizontal, this);
+        this->watchSplitter_->setChildrenCollapsible(false);
+        this->followedChannels_ =
+            new FollowedChannelsList(this, this->watchSplitter_, true);
+        this->streamPane_ = new StreamPane(this->watchSplitter_);
+        this->watchSplitter_->addWidget(this->followedChannels_);
+        this->watchSplitter_->addWidget(this->streamPane_);
+        this->watchSplitter_->addWidget(this->notebook_);
+        // The player gets all extra space
+        this->watchSplitter_->setStretchFactor(0, 0);
+        this->watchSplitter_->setStretchFactor(1, 1);
+        this->watchSplitter_->setStretchFactor(2, 0);
+        this->watchSplitter_->setSizes({220, 640, 340});
+        this->watchSplitter_->restoreState(QByteArray::fromBase64(
+            getSettings()->watchLayoutSplitter.getValue().toLatin1()));
+        QObject::connect(
+            this->watchSplitter_, &QSplitter::splitterMoved, this, [this] {
+                getSettings()->watchLayoutSplitter = QString::fromLatin1(
+                    this->watchSplitter_->saveState().toBase64());
+            });
+        QObject::connect(this->streamPane_, &StreamPane::toggleListRequested,
+                         this, [this] {
+                             this->followedChannels_->setVisible(
+                                 this->followedChannels_->isHidden());
+                         });
+        QObject::connect(
+            this->streamPane_, &StreamPane::toggleChatRequested, this, [this] {
+                this->notebook_->setVisible(this->notebook_->isHidden());
+            });
+        layout->addWidget(this->watchSplitter_);
+    }
+    else
+    {
+        layout->addWidget(this->notebook_);
+    }
     this->getLayoutContainer()->setLayout(layout);
 
     // set margin

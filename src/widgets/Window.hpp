@@ -10,6 +10,8 @@
 #include <pajlada/signals/signal.hpp>
 #include <pajlada/signals/signalholder.hpp>
 
+class QSplitter;
+
 namespace chatterino {
 
 class LabelButton;
@@ -18,6 +20,8 @@ class UpdateDialog;
 class SplitNotebook;
 class Channel;
 class SvgButton;
+class FollowedChannelsList;
+class StreamPane;
 
 /**
  * @exposeenum c2.WindowType
@@ -34,6 +38,9 @@ public:
     WindowType getType();
     SplitNotebook &getNotebook();
     void showFollowedChannels();
+    /// Plays the channel in the docked stream pane.
+    /// @returns false if this window doesn't have a stream pane.
+    bool playInStreamPane(const QString &channelLogin);
 
     void setPopupID(size_t id);
     std::optional<size_t> popupID() const;
@@ -58,6 +65,10 @@ private:
     WindowType type_;
 
     SplitNotebook *notebook_;
+    // These only exist in the main window if the watch layout is enabled
+    QSplitter *watchSplitter_ = nullptr;
+    FollowedChannelsList *followedChannels_ = nullptr;
+    StreamPane *streamPane_ = nullptr;
     LabelButton *userLabel_ = nullptr;
     std::shared_ptr<UpdateDialog> updateDialogHandle_;
 

@@ -160,6 +160,23 @@ void ExternalToolsPage::initLayout(GeneralPageView &layout)
     }
 
     {
+        layout.addTitle("Watch layout");
+        layout.addDescription(
+            "Shows your followed channels and a stream player next to chat in "
+            "the main window. Requires Streamlink and mpv.");
+        SettingWidget::checkbox(
+            "Dock followed channels and stream player (requires restart)",
+            s.watchLayout)
+            ->addTo(layout);
+
+        auto *form = new QFormLayout;
+        layout.addLayout(form);
+        SettingWidget::lineEdit("mpv executable", s.mpvPath,
+                                "Full path to mpv. Leave empty to search PATH")
+            ->addTo(layout, form);
+    }
+
+    {
         layout.addTitle("Custom stream player");
         layout.addDescription(
             "You can open Twitch streams directly in any video player that has "

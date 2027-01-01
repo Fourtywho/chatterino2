@@ -34,4 +34,11 @@ void openStreamlink(const QString &url, const QString &quality,
 // from settings and opening a quality dialog if the quality is "Choose"
 void openStreamlinkForChannelOrUrl(const QString &channelOrUrl);
 
+/// Path of the Streamlink executable, respecting the custom path setting
+QString getStreamlinkPath();
+
+/// Streamlink arguments that open the channel with the preferred quality and the
+/// user's additional options. "Choose" is treated as "Source".
+QStringList getStreamlinkArguments(const QString &channelLogin);
+
 }  // namespace chatterino

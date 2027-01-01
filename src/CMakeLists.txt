@@ -694,6 +694,8 @@ set(SOURCE_FILES
         widgets/BaseWindow.hpp
         widgets/ChatterListWidget.cpp
         widgets/ChatterListWidget.hpp
+        widgets/FollowedChannelsList.cpp
+        widgets/FollowedChannelsList.hpp
         widgets/FollowedChannelsWindow.cpp
         widgets/FollowedChannelsWindow.hpp
         widgets/DraggablePopup.cpp
@@ -712,6 +714,8 @@ set(SOURCE_FILES
         widgets/PluginRepl.hpp
         widgets/Scrollbar.cpp
         widgets/Scrollbar.hpp
+        widgets/StreamPane.cpp
+        widgets/StreamPane.hpp
         widgets/TooltipEntryWidget.cpp
         widgets/TooltipEntryWidget.hpp
         widgets/TooltipWidget.cpp

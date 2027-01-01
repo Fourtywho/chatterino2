@@ -680,6 +680,12 @@ public:
     BoolSetting followedChannelsOpenOnStartup = {
         "/misc/followedChannels/openOnStartup", false};
 
+    /// Followed channels and a stream player docked in the main window
+    BoolSetting watchLayout = {"/misc/watchLayout/enabled", true};
+    QStringSetting watchLayoutSplitter = {"/misc/watchLayout/splitter", ""};
+    IntSetting streamPaneVolume = {"/misc/watchLayout/volume", 70};
+    QStringSetting mpvPath = {"/external/mpv/path", ""};
+
     EnumSetting<ThumbnailPreviewMode> emotesTooltipPreview = {
         "/misc/emotesTooltipPreview",
         ThumbnailPreviewMode::AlwaysShow,
