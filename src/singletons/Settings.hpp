@@ -710,6 +710,8 @@ public:
                                       "[]"};
     QStringSetting youtubeApiKey = {"/external/youtube/apiKey", ""};
     BoolSetting followRaids = {"/misc/watchLayout/followRaids", true};
+    /// Catch up if more than this many seconds are buffered. 0 to disable.
+    IntSetting maxStreamBuffer = {"/misc/watchLayout/maxBuffer", 30};
     BoolSetting streamStats = {"/misc/watchLayout/stats", false};
     BoolSetting alertLive = {"/misc/watchLayout/alerts/live", true};
     BoolSetting alertWhispers = {"/misc/watchLayout/alerts/whispers", true};

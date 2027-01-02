@@ -6,6 +6,8 @@
 
 #include "widgets/BaseWidget.hpp"
 
+#include <QPointer>
+
 #include <vector>
 
 class QSplitter;
@@ -13,6 +15,7 @@ class QSplitter;
 namespace chatterino {
 
 class Split;
+class StreamDropOverlay;
 class StreamPane;
 class StreamPopout;
 class Window;
@@ -39,6 +42,10 @@ public:
     /// Show this channel in the second row, adding it if necessary
     void watchSecond(const QString &channelLogin);
 
+    /// Shows where a stream can be dropped in all windows. Must be called with
+    /// false once the user stopped dragging.
+    static void setDropZonesVisible(bool visible);
+
     /// Stops all streams and closes their own windows
     void stopAll();
 
@@ -62,6 +69,7 @@ private:
     void removeRow(StreamPane *player);
     void popOut(Row &row);
     void popIn(Row &row);
+    void showDropZones();
     void showIn(size_t index, const QString &channelLogin);
     void notifyChannels();
     void updateRows();
@@ -72,6 +80,7 @@ private:
     bool hasTabs_;
     QSplitter *splitter_;
     std::vector<Row> rows_;
+    QPointer<StreamDropOverlay> dropOverlay_;
 };
 
 }  // namespace chatterino

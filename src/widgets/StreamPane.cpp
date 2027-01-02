@@ -4,9 +4,12 @@
 
 #include "widgets/StreamPane.hpp"
 
+#include "Application.hpp"
 #include "common/QLogging.hpp"
+#include "controllers/accounts/AccountController.hpp"
 #include "providers/twitch/api/Helix.hpp"
 #include "providers/twitch/eventsub/RaidNotifier.hpp"
+#include "providers/twitch/TwitchAccount.hpp"
 #include "providers/youtube/YouTube.hpp"
 #include "singletons/Settings.hpp"
 #include "singletons/Theme.hpp"
@@ -96,7 +99,21 @@ constexpr std::array<const char *, size_t(Stat::Count)> STATS{
 /// Requests for stats use their index after this ID
 constexpr int STATS_REQUEST = 100;
 constexpr int CACHE_TIME_REQUEST = 50;
+constexpr int PAUSED_REQUEST = 51;
+constexpr int BUFFER_REQUEST = 52;
 constexpr int STATS_OVERLAY = 7;
+
+constexpr std::chrono::milliseconds BUFFER_CHECK_INTERVAL =
+    std::chrono::seconds(3);
+/// Only act if the buffer stays too large for this many checks
+constexpr int MAX_LARGE_BUFFER_CHECKS = 3;
+/// Seconds that stay buffered after skipping ahead
+constexpr int CATCH_UP_BUFFER = 8;
+/// Reload if skipping ahead didn't help for this long
+constexpr std::chrono::milliseconds CATCH_UP_GRACE = std::chrono::minutes(1);
+/// Don't reload more often than this
+constexpr std::chrono::milliseconds RELOAD_COOLDOWN = std::chrono::minutes(5);
+
 constexpr size_t MAX_BROADCAST_OFFSETS = 5;
 
 const QString MUTED_SLIDER_STYLE = QStringLiteral(R"(
@@ -163,6 +180,7 @@ StreamPane::StreamPane(QWidget *parent)
     , raidExpiryTimer_(new QTimer(this))
     , statsTimer_(new QTimer(this))
     , segmentTimer_(new QTimer(this))
+    , bufferTimer_(new QTimer(this))
 {
     this->ui_.video = new QWidget;
     // mpv needs a real window to render into. Don't turn the rest of Chatterino
@@ -231,6 +249,12 @@ StreamPane::StreamPane(QWidget *parent)
     QObject::connect(this->segmentTimer_, &QTimer::timeout, this, [this] {
         this->sendCommand({"get_property", "demuxer-cache-time"},
                           CACHE_TIME_REQUEST);
+    });
+    this->bufferTimer_->setInterval(BUFFER_CHECK_INTERVAL);
+    QObject::connect(this->bufferTimer_, &QTimer::timeout, this, [this] {
+        this->sendCommand({"get_property", "pause"}, PAUSED_REQUEST);
+        this->sendCommand({"get_property", "demuxer-cache-duration"},
+                          BUFFER_REQUEST);
     });
     this->statsTimer_->setInterval(1000);
     QObject::connect(this->statsTimer_, &QTimer::timeout, this,
@@ -375,6 +399,7 @@ StreamPane::StreamPane(QWidget *parent)
             {"set_property", "volume", this->ui_.volume->value()});
         this->sendCommand({"set_property", "mute", this->muted_});
         this->setStatsVisible(this->ui_.stats->isChecked());
+        this->bufferTimer_->start();
     });
     QObject::connect(this->ipc_, &QLocalSocket::readyRead, this,
                      &StreamPane::readPlayerMessages);
@@ -532,6 +557,22 @@ void StreamPane::readPlayerMessages()
             }
             continue;
         }
+        if (requestID == PAUSED_REQUEST)
+        {
+            const bool paused = message["data"].toBool();
+            if (this->paused_ && !paused)
+            {
+                // The buffer is large because of the pause
+                this->skippedAhead_ = false;
+            }
+            this->paused_ = paused;
+            continue;
+        }
+        if (requestID == BUFFER_REQUEST)
+        {
+            this->checkBuffer(message["data"].toDouble());
+            continue;
+        }
         if (requestID >= STATS_REQUEST)
         {
             this->stats_.append(message["data"]);
@@ -591,6 +632,69 @@ void StreamPane::readStreamlinkLog(bool finished)
         this->updateQualities();
         this->log_ = this->log_.right(MAX_LOG_LENGTH);
     }
+}
+
+void StreamPane::checkBuffer(double seconds)
+{
+    const int limit = getSettings()->maxStreamBuffer;
+    // The buffer is supposed to grow while the user paused the stream
+    if (limit <= 0 || this->paused_ ||
+        seconds < std::max(limit, CATCH_UP_BUFFER + 2))
+    {
+        this->largeBufferChecks_ = 0;
+        return;
+    }
+    ++this->largeBufferChecks_;
+    if (this->largeBufferChecks_ < MAX_LARGE_BUFFER_CHECKS)
+    {
+        return;
+    }
+    this->largeBufferChecks_ = 0;
+
+    const bool justCaughtUp =
+        this->lastCatchUp_.isValid() &&
+        !this->lastCatchUp_.hasExpired(CATCH_UP_GRACE.count());
+    if (!this->skippedAhead_ || !justCaughtUp)
+    {
+        // Everything is downloaded already, so this is instant and doesn't
+        // cause new ads unlike reloading
+        this->skippedAhead_ = true;
+        this->lastCatchUp_.start();
+        this->sendCommand({"seek", seconds - CATCH_UP_BUFFER, "relative"});
+        this->sendCommand({"show-text", "Skipped ahead to live", 3000});
+        return;
+    }
+
+    if (this->lastReload_.isValid() &&
+        !this->lastReload_.hasExpired(RELOAD_COOLDOWN.count()))
+    {
+        return;
+    }
+    this->lastReload_.start();
+    qCDebug(chatterinoStreamlink)
+        << "Reloading" << this->channel_ << "because of its buffer" << seconds;
+    // This is called while reading from the socket that's closed by this
+    QTimer::singleShot(0, this, [this, channel = this->channel_] {
+        if (this->isPlaying() && this->channel_ == channel)
+        {
+            this->play(channel);
+        }
+    });
+}
+
+QString StreamPane::raidStatus() const
+{
+    if (!getSettings()->followRaids)
+    {
+        return "off";
+    }
+    if (this->raidSubscription_ == nullptr)
+    {
+        return getApp()->getAccounts()->twitch.getCurrent()->isAnon()
+                   ? "log in to Twitch to get them"
+                   : "connecting";
+    }
+    return eventsub::RaidNotifier::instance().status(this->raidSourceID_);
 }
 
 void StreamPane::setStatsVisible(bool visible)
@@ -655,7 +759,7 @@ void StreamPane::showStats()
     const auto decoder = get(Stat::HardwareDecoder).toString();
     const int dropped =
         get(Stat::DroppedOutput).toInt() + get(Stat::DroppedDecoder).toInt();
-    const QStringList lines{
+    QStringList lines{
         u"Delay to live: " % delay,
         u"Buffer: " % number(Stat::Buffer, 1, 1, " s"),
         u"Video: " % QString::number(get(Stat::Width).toInt()) % u'x' %
@@ -671,6 +775,12 @@ void StreamPane::showStats()
                             ? QString("CPU")
                             : u"GPU (" % decoder % u')'),
     };
+    if (!youtube::isYouTube(this->channel_))
+    {
+        // Might contain an error by Twitch. Braces are used for formatting.
+        lines.append(u"Raid alerts: " %
+                     this->raidStatus().remove('{').remove('}').remove('\\'));
+    }
     // Top left with an outline
     const QString data = R"({\an7\pos(14,12)\fs22\bord2\shad0\3c&H000000&})" %
                          lines.join(R"(\N)");
@@ -908,6 +1018,9 @@ void StreamPane::play(const QString &channelLogin)
     this->log_.clear();
     this->logLine_.clear();
     this->broadcastOffsets_.clear();
+    this->paused_ = false;
+    this->largeBufferChecks_ = 0;
+    this->skippedAhead_ = false;
     if (isOtherChannel)
     {
         this->channelName_.clear();
@@ -915,6 +1028,7 @@ void StreamPane::play(const QString &channelLogin)
         this->streamStartedAt_.clear();
         this->raidSubscription_.reset();
         this->raidSourceID_.clear();
+        this->lastReload_.invalidate();
     }
     this->channelChanged(this->displayName());
     this->updateTitle();
@@ -1033,9 +1147,15 @@ void StreamPane::play(const QString &channelLogin)
         {
             // Sometimes, the stream ends before the raid
             this->raidExpiryTimer_->start();
-            this->showMessage("The stream ended.\n\nIf " + this->channel_ +
-                                  " raids someone, this will follow the raid.",
-                              true);
+            const auto status = this->raidStatus();
+            this->showMessage(
+                status == eventsub::RaidNotifier::STATUS_ON
+                    ? "The stream ended.\n\nIf " + this->channel_ +
+                          " raids someone, this will follow the raid."
+                    : "The stream ended.\n\nRaids can't be followed right "
+                      "now. Raid alerts: " +
+                          status,
+                true);
             return;
         }
         this->showMessage("The stream ended or couldn't be played." +
@@ -1065,6 +1185,7 @@ void StreamPane::stopProcesses()
     this->infoTimer_->stop();
     this->statsTimer_->stop();
     this->segmentTimer_->stop();
+    this->bufferTimer_->stop();
     this->ipc_->abort();
     // mpv first, so that it doesn't play the rest of its buffer
     dispose(this->mpv_);

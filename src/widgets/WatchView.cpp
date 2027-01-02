@@ -10,6 +10,7 @@
 #include "providers/youtube/YouTubeChat.hpp"
 #include "singletons/Settings.hpp"
 #include "widgets/splits/Split.hpp"
+#include "widgets/StreamDropOverlay.hpp"
 #include "widgets/StreamPane.hpp"
 #include "widgets/StreamPopout.hpp"
 #include "widgets/StreamWindow.hpp"
@@ -23,6 +24,18 @@
 
 #include <algorithm>
 #include <memory>
+
+namespace {
+
+using namespace chatterino;
+
+std::vector<WatchView *> &allViews()
+{
+    static std::vector<WatchView *> views;
+    return views;
+}
+
+}  // namespace
 
 namespace chatterino {
 
@@ -39,6 +52,7 @@ WatchView::WatchView(Window *mainWindow, bool hasTabs, QWidget *parent)
 
     this->addRow();
     this->updateRows();
+    allViews().push_back(this);
 
     this->signalHolder_.managedConnect(mainWindow->closed, [this] {
         // Chatterino is about to exit, so don't rely on the destructor
@@ -48,11 +62,89 @@ WatchView::WatchView(Window *mainWindow, bool hasTabs, QWidget *parent)
 
 WatchView::~WatchView()
 {
+    std::erase(allViews(), this);
     for (const auto &row : this->rows_)
     {
         // This isn't a child of this widget
         delete row.popout;
     }
+}
+
+void WatchView::setDropZonesVisible(bool visible)
+{
+    for (auto *view : allViews())
+    {
+        if (view->dropOverlay_ != nullptr)
+        {
+            view->dropOverlay_->hide();
+            view->dropOverlay_->deleteLater();
+            view->dropOverlay_ = nullptr;
+        }
+        if (visible && view->isVisible() && !view->window()->isMinimized())
+        {
+            view->showDropZones();
+        }
+    }
+}
+
+void WatchView::showDropZones()
+{
+    // Starting a stream while dropping would block the drag, so do it later
+    const auto later = [this](auto callback) {
+        return [this, callback](const QString &channel) {
+            QMetaObject::invokeMethod(
+                this,
+                [callback, channel] {
+                    callback(channel);
+                },
+                Qt::QueuedConnection);
+        };
+    };
+
+    std::vector<StreamDropOverlay::Zone> zones;
+    const bool isPlaying = this->rows_.front().player->isPlaying();
+    if (this->rows_.size() == 1 && isPlaying)
+    {
+        const int height = this->height() * 3 / 5;
+        zones.push_back({
+            .rect = QRect(0, 0, this->width(), height),
+            .text = "Replace " + this->rows_.front().player->displayName(),
+            .onDrop = later([this](const QString &channel) {
+                this->watch(channel);
+            }),
+        });
+        zones.push_back({
+            .rect = QRect(0, height, this->width(), this->height() - height),
+            .text = "Add as second stream",
+            .onDrop = later([this](const QString &channel) {
+                this->watchSecond(channel);
+            }),
+        });
+    }
+    else
+    {
+        for (const auto &row : this->rows_)
+        {
+            zones.push_back({
+                .rect = QRect(row.splitter->mapTo(this, QPoint(0, 0)),
+                              row.splitter->size()),
+                .text = row.player->isPlaying()
+                            ? "Replace " + row.player->displayName()
+                            : QString("Watch here"),
+                .onDrop = later([this,
+                                 player = row.player](const QString &channel) {
+                    const auto it =
+                        std::ranges::find(this->rows_, player, &Row::player);
+                    if (it != this->rows_.end())
+                    {
+                        this->showIn(size_t(it - this->rows_.begin()), channel);
+                    }
+                }),
+            });
+        }
+    }
+    this->dropOverlay_ = new StreamDropOverlay(this, std::move(zones));
+    this->dropOverlay_->show();
 }
 
 void WatchView::watch(const QString &channelLogin)

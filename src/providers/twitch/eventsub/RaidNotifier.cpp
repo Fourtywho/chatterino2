@@ -8,6 +8,7 @@
 #include "controllers/accounts/AccountController.hpp"
 #include "providers/twitch/eventsub/Controller.hpp"
 #include "providers/twitch/TwitchAccount.hpp"
+#include "util/PostToThread.hpp"
 
 #include <QCoreApplication>
 #include <QPointer>
@@ -22,6 +23,22 @@ RaidNotifier &RaidNotifier::instance()
         instance = new RaidNotifier(QCoreApplication::instance());
     }
     return *instance;
+}
+
+QString RaidNotifier::status(const QString &broadcasterID) const
+{
+    return this->statuses_.value(broadcasterID, "connecting");
+}
+
+void RaidNotifier::setStatus(const QString &broadcasterID,
+                             const QString &status)
+{
+    runInGuiThread([broadcasterID, status] {
+        if (!isAppAboutToQuit())
+        {
+            RaidNotifier::instance().statuses_[broadcasterID] = status;
+        }
+    });
 }
 
 SubscriptionHandle subscribeToRaids(const QString &broadcasterID)

@@ -254,6 +254,17 @@ void ExternalToolsPage::initLayout(GeneralPageView &layout)
             ->setTooltip("When the channel you're watching raids another "
                          "channel, switch to that channel.")
             ->addTo(layout);
+        SettingWidget::intInput("Catch up when this many seconds are buffered",
+                                s.maxStreamBuffer,
+                                {
+                                    .min = 0,
+                                    .max = 300,
+                                    .singleStep = 5,
+                                    .suffix = " s",
+                                })
+            ->setTooltip("Skips ahead to live, or reloads the stream if that "
+                         "doesn't help. 0 turns this off.")
+            ->addTo(layout);
 
         auto *form = new QFormLayout;
         layout.addLayout(form);

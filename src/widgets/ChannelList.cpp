@@ -21,6 +21,7 @@
 #include "widgets/Notebook.hpp"
 #include "widgets/splits/Split.hpp"
 #include "widgets/splits/SplitContainer.hpp"
+#include "widgets/StreamDropOverlay.hpp"
 #include "widgets/StreamWindow.hpp"
 #include "widgets/WatchView.hpp"
 #include "widgets/Window.hpp"
@@ -31,12 +32,14 @@
 #include <QCheckBox>
 #include <QDateTime>
 #include <QDesktopServices>
+#include <QDrag>
 #include <QHash>
 #include <QHeaderView>
 #include <QLabel>
 #include <QLineEdit>
 #include <QLocale>
 #include <QMenu>
+#include <QMimeData>
 #include <QPainter>
 #include <QPointer>
 #include <QSet>
@@ -342,6 +345,55 @@ private:
     bool showOffline{true};
 };
 
+/// Allows dragging live channels to a stream
+class ChannelTableView final : public QTableView
+{
+public:
+    ChannelTableView(std::function<QString(const QString &)> watchTarget,
+                     QWidget *parent)
+        : QTableView(parent)
+        , watchTarget(std::move(watchTarget))
+    {
+        this->setDragEnabled(true);
+        this->setDragDropMode(QAbstractItemView::DragOnly);
+    }
+
+protected:
+    void startDrag(Qt::DropActions /*supportedActions*/) override
+    {
+        const auto channel =
+            this->currentIndex().siblingAtColumn(int(Column::Channel));
+        if (!channel.data(LIVE_ROLE).toBool())
+        {
+            return;
+        }
+
+        auto *data = new QMimeData;
+        data->setData(
+            StreamDropOverlay::MIME_TYPE,
+            this->watchTarget(channel.data(CHANNEL_LOGIN_ROLE).toString())
+                .toUtf8());
+        auto *drag = new QDrag(this);
+        drag->setMimeData(data);
+        // The row as it's shown in the list
+        const auto rect =
+            this->visualRect(channel).intersected(this->viewport()->rect());
+        if (!rect.isEmpty())
+        {
+            drag->setPixmap(this->viewport()->grab(rect));
+            drag->setHotSpot({rect.height(), rect.height() / 2});
+        }
+
+        WatchView::setDropZonesVisible(true);
+        // This blocks until the user is done
+        drag->exec(Qt::CopyAction);
+        WatchView::setDropZonesVisible(false);
+    }
+
+private:
+    std::function<QString(const QString &)> watchTarget;
+};
+
 ChannelList::ChannelList(Source source, Window *window, WatchView *watchView, QWidget *parent, bool compact)
     : BaseWidget(parent)
     , ui{
@@ -352,7 +404,11 @@ ChannelList::ChannelList(Source source, Window *window, WatchView *watchView, QW
           .status = new QLabel(this),
           .model = new QStandardItemModel(this),
           .proxyModel = new ChannelListFilterModel(this),
-          .list = new QTableView(this),
+          .list = new ChannelTableView(
+              [this](const QString &channelLogin) {
+                  return this->watchTarget(channelLogin);
+              },
+              this),
       }
     , source(source)
     , compact(compact)

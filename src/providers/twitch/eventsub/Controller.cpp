@@ -10,6 +10,7 @@
 #include "common/Version.hpp"
 #include "providers/twitch/api/Helix.hpp"
 #include "providers/twitch/eventsub/Connection.hpp"
+#include "providers/twitch/eventsub/RaidNotifier.hpp"
 #include "util/QMagicEnum.hpp"
 #include "util/RenameThread.hpp"
 
@@ -36,6 +37,18 @@ std::tuple<std::string, std::string, std::string> getEventSubHost()
 #endif
 
     return {"eventsub.wss.twitch.tv", "443", "/ws"};
+}
+
+/// Raids are shown to the user, so they need to know if this doesn't work
+void setRaidStatus(const eventsub::SubscriptionRequest &request,
+                   const QString &status)
+{
+    if (request.subscriptionType == "channel.raid" &&
+        !request.conditions.empty())
+    {
+        eventsub::RaidNotifier::setStatus(request.conditions.front().second,
+                                          status);
+    }
 }
 
 // NOLINTNEXTLINE(cppcoreguidelines-avoid-non-const-global-variables)
@@ -281,20 +294,12 @@ void Controller::reconnectConnection(
         return;
     }
 
-    if (reconnectURL)
-    {
-        qCDebug(chatterinoTwitchEventSub) << "Using reconnect URL to reconnect";
-        // this is epic
-        QUrl url(QString::fromStdString(*reconnectURL));
-        this->createConnection(url.host(QUrl::FullyEncoded).toStdString(),
-                               std::to_string(url.port(443)),
-                               url.path(QUrl::FullyEncoded).toStdString(),
-                               std::move(connection));
-        return;
-    }
+    // Twitch only moves the subscriptions to the new connection if the old one
+    // stays open until the new one is ready. The old one is closed already, so
+    // always subscribe again. Otherwise, we'd never get another event.
+    (void)reconnectURL;
+    (void)connection;
 
-    // no reconnect URL - something happened
-    // but first, clear the subscriptions
     qCDebug(chatterinoTwitchEventSub)
         << "Resubscribing to topics after connection failure";
     {
@@ -305,6 +310,7 @@ void Controller::reconnectConnection(
             if (it != this->subscriptions.end())
             {
                 qCDebug(chatterinoTwitchEventSub) << "Resetting" << it->first;
+                setRaidStatus(it->first, "reconnecting");
                 it->second.connection = {};
                 it->second.backoff.reset();
                 it->second.state = Subscription::State::Subscribing;
@@ -418,9 +424,25 @@ void Controller::subscribe(const SubscriptionRequest &request, bool isRetry)
                 qCDebug(LOG) << "Subscription success" << request;
                 this->markRequestSubscribed(request, weakConnection,
                                             res.subscriptionID);
+                setRaidStatus(request, RaidNotifier::STATUS_ON);
             },
             [this, request](const auto &error, const auto &errorString) {
                 using Error = HelixCreateEventSubSubscriptionError;
+
+                if (request.subscriptionType == "channel.raid" &&
+                    error != Error::Conflict)
+                {
+                    // Unlike moderation events, everyone is allowed to get
+                    // these. Errors like too many connections are temporary, so
+                    // always try again.
+                    qCWarning(LOG) << "Failed to subscribe to raids, retrying"
+                                   << errorString;
+                    setRaidStatus(request, "retrying (" + errorString + ")");
+                    boost::asio::post(this->ioContext, [this, request] {
+                        this->retrySubscription(request);
+                    });
+                    return;
+                }
 
                 bool retry = false;
                 switch (error)

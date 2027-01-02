@@ -737,6 +737,8 @@ set(SOURCE_FILES
         widgets/TooltipEntryWidget.hpp
         widgets/TooltipWidget.cpp
         widgets/TooltipWidget.hpp
+        widgets/StreamDropOverlay.cpp
+        widgets/StreamDropOverlay.hpp
         widgets/WatchView.cpp
         widgets/WatchView.hpp
         widgets/Window.cpp

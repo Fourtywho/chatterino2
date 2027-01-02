@@ -7,6 +7,7 @@
 #include "providers/twitch/eventsub/SubscriptionHandle.hpp"
 #include "widgets/BaseWidget.hpp"
 
+#include <QElapsedTimer>
 #include <QJsonArray>
 #include <QPointer>
 
@@ -94,6 +95,9 @@ private:
     void setStatsVisible(bool visible);
     void requestStats();
     void showStats();
+    QString raidStatus() const;
+    /// Skips ahead or reloads if too much is buffered
+    void checkBuffer(double seconds);
     void updateIcons();
     void updateMuted();
     void updateTitle();
@@ -154,6 +158,16 @@ private:
     double segmentEnd_ = 0;
     /// Recent differences between the time of the broadcast and mpv's time
     std::deque<double> broadcastOffsets_;
+
+    /// Checks how much is buffered
+    QTimer *bufferTimer_;
+    bool paused_ = false;
+    /// Number of consecutive checks with a too large buffer
+    int largeBufferChecks_ = 0;
+    /// Skipping ahead was tried already
+    bool skippedAhead_ = false;
+    QElapsedTimer lastCatchUp_;
+    QElapsedTimer lastReload_;
 
     /// Name of the channel on YouTube
     QString channelName_;
